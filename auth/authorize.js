@@ -1,22 +1,20 @@
 "use strict";
 
-require("dotenv").config();
 const jwt = require("jsonwebtoken");
-const { buildIAMPolicy } = require("./iamPolicy");
 
-const JSECRET = process.env.JSECRET;
+const { JSECRET } = process.env;
 
 module.exports.handler = (event, _context, callback) => {
-  const token = event.authorizationToken;
   try {
-    const decoded = jwt.verify(token, JSECRET);
-    const policy = buildIAMPolicy(
-      decoded.username,
-      "Allow",
-      event.methodArn,
-      { username: decoded.username }
-    );
-    callback(null, policy);
+    const { username } = jwt.verify(event.authorizationToken, JSECRET);
+    callback(null, {
+      principalId: username,
+      policyDocument: {
+        Version: "2012-10-17",
+        Statement: [{ Action: "execute-api:Invoke", Effect: "Allow", Resource: event.methodArn }],
+      },
+      context: { username },
+    });
   } catch (e) {
     console.error("authorize error:", e.message);
     callback("Unauthorized");

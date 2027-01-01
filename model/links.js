@@ -7,74 +7,61 @@ const {
   DeleteCommand,
   QueryCommand,
 } = require("@aws-sdk/lib-dynamodb");
-const { docClient } = require("../db");
+const { docClient, TABLES } = require("../db");
 
-const TABLE = process.env.LINKS_TABLE || "links";
+const TableName = TABLES.links;
 
 const create = async ({ code, url, username }) => {
-  const item = {
-    code,
-    url,
-    username,
-    clicks: 0,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-  await docClient.send(new PutCommand({ TableName: TABLE, Item: item }));
-  return item;
+  const now = new Date().toISOString();
+  const Item = { code, url, username, clicks: 0, createdAt: now, updatedAt: now };
+  await docClient.send(
+    new PutCommand({ TableName, Item, ConditionExpression: "attribute_not_exists(code)" })
+  );
+  return Item;
 };
 
 const findByCode = async (code) => {
-  const result = await docClient.send(
-    new GetCommand({ TableName: TABLE, Key: { code } })
-  );
-  return result.Item || null;
+  const { Item } = await docClient.send(new GetCommand({ TableName, Key: { code } }));
+  return Item || null;
 };
 
 const findByUser = async (username) => {
-  const result = await docClient.send(
+  const { Items } = await docClient.send(
     new QueryCommand({
-      TableName: TABLE,
+      TableName,
       IndexName: "username-index",
       KeyConditionExpression: "username = :username",
       ExpressionAttributeValues: { ":username": username },
     })
   );
-  return result.Items || [];
+  return Items || [];
 };
 
 const update = async (code, { url }) => {
-  const result = await docClient.send(
+  const { Attributes } = await docClient.send(
     new UpdateCommand({
-      TableName: TABLE,
+      TableName,
       Key: { code },
       UpdateExpression: "SET #url = :url, updatedAt = :updatedAt",
       ConditionExpression: "attribute_exists(code)",
       ExpressionAttributeNames: { "#url": "url" },
-      ExpressionAttributeValues: {
-        ":url": url,
-        ":updatedAt": new Date().toISOString(),
-      },
+      ExpressionAttributeValues: { ":url": url, ":updatedAt": new Date().toISOString() },
       ReturnValues: "ALL_NEW",
     })
   );
-  return result.Attributes;
+  return Attributes;
 };
 
 const remove = async (code) => {
   await docClient.send(
-    new DeleteCommand({
-      TableName: TABLE,
-      Key: { code },
-      ConditionExpression: "attribute_exists(code)",
-    })
+    new DeleteCommand({ TableName, Key: { code }, ConditionExpression: "attribute_exists(code)" })
   );
 };
 
 const incrementClicks = async (code) => {
   await docClient.send(
     new UpdateCommand({
-      TableName: TABLE,
+      TableName,
       Key: { code },
       UpdateExpression: "ADD clicks :one",
       ExpressionAttributeValues: { ":one": 1 },

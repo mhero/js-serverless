@@ -1,0 +1,4330 @@
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..dcab4da
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,6 @@
++node_modules
++.git
++.env
++.data
++.serverless
++coverage
+diff --git a/.env.example b/.env.example
+index 6808732..7c1da55 100755
+--- a/.env.example
++++ b/.env.example
+@@ -1,6 +1,3 @@
+-# Auth secrets
++# Local runs and deploys. setup.sh creates .env for you.
+ JSECRET=your-secret-key-here
+ JWT_EXPIRATION_TIME=8h
+-
+-# Local dev only
+-IS_OFFLINE=true
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 9b6ad31..4bd8dbc 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -17,7 +17,7 @@ jobs:
+       - name: Set up Node.js
+         uses: actions/setup-node@v4
+         with:
+-          node-version: 20
++          node-version: 22
+           cache: npm
+ 
+       - name: Install dependencies
+diff --git a/.gitignore b/.gitignore
+index 03f7a45..7edf96a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,4 +1,5 @@
+ node_modules/
+ .env
++.data/
+ .serverless/
+-coverage/
+\ No newline at end of file
++coverage/
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 0000000..a279bb1
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,10 @@
++FROM node:22-slim
++WORKDIR /app
++COPY package.json package-lock.json ./
++RUN npm ci
++COPY . .
++RUN mkdir -p .data && chown node:node .data
++USER node
++ENV HOST=0.0.0.0
++EXPOSE 3000
++CMD ["node", "local/server.js"]
+diff --git a/README.md b/README.md
+index 0f14853..5b24f28 100644
+--- a/README.md
++++ b/README.md
+@@ -1,304 +1,77 @@
+ # url-shortener
+ 
+-Serverless URL shortener with click analytics, built with AWS Lambda, DynamoDB, SQS, and EventBridge. Includes JWT authentication with bcrypt password hashing.
++Serverless URL shortener with click analytics: AWS Lambda, DynamoDB, SQS and EventBridge, with JWT auth.
+ 
+-## Architecture
++## Run with Docker
+ 
+-```
+-POST /auth/register        → create account
+-POST /auth/login           → get JWT
+-
+-POST   /links              → create short URL        (auth required)
+-GET    /links              → list your links + stats (auth required)
+-GET    /links/{id}         → get one link            (auth required)
+-PUT    /links/{id}         → update destination      (auth required)
+-DELETE /links/{id}         → delete link             (auth required)
+-
+-GET    /{code}             → public redirect → fires SQS click event
+-```
+-
+-**Lambdas beyond HTTP:**
+-- `analytics.js` — SQS-triggered, processes click events in batches and updates counters
+-- `rollup.js` — EventBridge daily cron, writes a top-10 summary to DynamoDB
+-
+-## Stack
+-
+-| Service | Purpose |
+-|---|---|
+-| AWS Lambda | Compute |
+-| DynamoDB | Users, links, clicks, rollups |
+-| SQS + DLQ | Async click event processing |
+-| EventBridge | Daily stats cron |
+-| SSM Parameter Store | Secrets (production) |
+-| JWT + bcrypt | Auth |
+-
+----
+-
+-## Prerequisites
+-
+-- Node.js 20+
+-- [Serverless Framework](https://www.serverless.com/framework/docs/getting-started)
+-- Docker (for local DynamoDB)
+-- AWS CLI — install for your platform:
+-  - Mac: download the pkg from https://aws.amazon.com/cli/
+-  - Linux: `curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" && unzip awscliv2.zip && sudo ./aws/install`
+-  - Windows: download the MSI from https://aws.amazon.com/cli/
+-
+-```bash
+-npm i serverless -g
+-npm install serverless-offline --save-dev
+-npm install
+-```
+-
+-### Configure AWS CLI (local fake credentials)
+-
+-You don't need a real AWS account for local development. DynamoDB Local just needs something to be there:
+-
+-```bash
+-aws configure
+-```
+-
+-Fill it in like this:
+-```
+-AWS Access Key ID: local
+-AWS Secret Access Key: local
+-Default region name: us-east-1
+-Default output format: json
+-```
+-
+----
+-
+-## Environment
+-
+-Copy `.env.example` to `.env` and fill in your values:
+-
+-```bash
+-cp .env.example .env
+-```
+-
+-```env
+-IS_OFFLINE=true
+-JSECRET=your-secret-key-here
+-JWT_EXPIRATION_TIME=8h
+-USERS_TABLE=url-shortener-users-dev
+-LINKS_TABLE=url-shortener-links-dev
+-CLICKS_TABLE=url-shortener-clicks-dev
+-ROLLUPS_TABLE=url-shortener-rollups-dev
+-```
+-
+-> In production, `JSECRET` is read from AWS SSM Parameter Store:
+-> ```bash
+-> aws ssm put-parameter --name /url-shortener/JSECRET --value "your-secret" --type SecureString
+-> ```
+-
+----
+-
+-## Test
+-
+-No Docker needed — tests use `aws-sdk-client-mock` to mock DynamoDB and SQS in memory.
+-
+-```bash
+-npm test
+-```
+-
+----
+-
+-## Run locally
+-
+-Local dev requires Docker for DynamoDB Local. Follow these steps **in order**:
+-
+-### 1. Start DynamoDB Local
+-
+-```bash
+-docker run -d -p 8000:8000 amazon/dynamodb-local
+-```
+-
+-### 2. Create the tables
+-
+-> ⚠️ Use the Node script — NOT the AWS CLI. DynamoDB Local namespaces tables
+-> per credential set. The AWS CLI uses its own credential chain which maps to a
+-> different namespace than the SDK. The Node script uses the exact same client
+-> config as the app, so they always talk to the same namespace.
+-
+-```bash
+-node scripts/setup-local-db.js
+-```
+-
+-Optional: pass a stage name (defaults to `dev`):
+ ```bash
+-node scripts/setup-local-db.js prod
++docker compose up --build
+ ```
+ 
+-The script is idempotent — safe to run multiple times, skips tables that already exist.
++## Run without Docker
+ 
+-### 3. Start the server
++Needs Node.js 22+.
+ 
+ ```bash
+-sls offline start
++./setup.sh   # once: installs dependencies, creates .env
++./run.sh     # starts http://localhost:3000
+ ```
+ 
+-> ⚠️ DynamoDB Local stores data **in memory** by default. Tables are lost when
+-> the Docker container stops. Run `node scripts/setup-local-db.js` again after
+-> restarting the container.
++No AWS account, AWS CLI or Java needed. Locally, [dynalite](https://github.com/architect/dynalite) stands in for DynamoDB, tables are created on startup and clicks are recorded directly instead of going through SQS. The daily rollup does not run locally.
+ 
+----
++Data is kept in `.data/` (or the `data` volume in Docker). To reset it, delete the folder or run `docker compose down -v`.
+ 
+-## Dev calls
++## API
+ 
+-Install `jq` first if you don't have it:
+-```bash
+-brew install jq        # Mac
+-sudo apt install jq    # Linux
+-```
++| Method | Path | Auth | |
++|---|---|---|---|
++| POST | `/auth/register` | | Create account |
++| POST | `/auth/login` | | Get a token |
++| POST | `/links` | yes | Create a link (`url`, optional `customCode`) |
++| GET | `/links` | yes | List your links |
++| GET | `/links/{code}` | yes | Get one link |
++| PUT | `/links/{code}` | yes | Change the destination |
++| DELETE | `/links/{code}` | yes | Delete a link |
++| GET | `/{code}` | | Redirect |
+ 
+-**Register:**
+-```bash
+-curl -s -d '{"username":"mark","password":"password123"}' \
+-  -H "Content-Type: application/json" \
+-  -X POST http://localhost:3000/dev/auth/register | jq
+-```
+-
+-**Login and save token:**
+-```bash
+-token=$(curl -s -d '{"username":"mark","password":"password123"}' \
+-  -H "Content-Type: application/json" \
+-  -X POST http://localhost:3000/dev/auth/login | jq -r '.token')
+-```
+-
+-**Create a short link:**
+-```bash
+-curl -s -H "Authorization: $token" \
+-  -H "Content-Type: application/json" \
+-  -X POST http://localhost:3000/dev/links \
+-  --data '{"url":"https://example.com"}' | jq
+-```
+-
+-**Create with a custom code:**
+-```bash
+-curl -s -H "Authorization: $token" \
+-  -H "Content-Type: application/json" \
+-  -X POST http://localhost:3000/dev/links \
+-  --data '{"url":"https://example.com","customCode":"mylink"}' | jq
+-```
++Authenticated requests send the token as-is in the `Authorization` header (no `Bearer`).
+ 
+-**List your links:**
+ ```bash
+-curl -s -H "Authorization: $token" \
+-  -X GET http://localhost:3000/dev/links | jq
+-```
++base=http://localhost:3000
++user='{"username":"mark","password":"password123"}'
+ 
+-**Get one link:**
+-```bash
+-curl -s -H "Authorization: $token" \
+-  -X GET http://localhost:3000/dev/links/{code} | jq
+-```
++curl -d "$user" $base/auth/register
++token=$(curl -s -d "$user" $base/auth/login | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+ 
+-**Update a link:**
+-```bash
+-curl -s -H "Authorization: $token" \
+-  -H "Content-Type: application/json" \
+-  -X PUT http://localhost:3000/dev/links/{code} \
+-  --data '{"url":"https://newdestination.com"}' | jq
++curl -H "Authorization: $token" -d '{"url":"https://example.com","customCode":"mylink"}' $base/links
++curl -i $base/mylink
++curl -H "Authorization: $token" $base/links
+ ```
+ 
+-**Delete a link:**
+-```bash
+-curl -s -H "Authorization: $token" \
+-  -X DELETE http://localhost:3000/dev/links/{code} | jq
+-```
++## Test
+ 
+-**Redirect (public):**
+ ```bash
+-curl -v http://localhost:3000/dev/{code}
+-# returns 301 → Location: https://...
++npm test
+ ```
+ 
+----
++AWS calls are mocked, so nothing else needs to be running.
+ 
+ ## Deploy
+ 
+-```bash
+-sls deploy --stage prod
+-```
+-
+----
+-
+-## Troubleshooting
+-
+-### `ResourceNotFoundException: Cannot do operations on a non-existent table`
++Needs AWS credentials and a [Serverless Framework](https://www.serverless.com/framework/docs/getting-started) v4 account or license key. `JSECRET` is read from your environment or `.env` at deploy time, so use a production value.
+ 
+-The app is running but the tables don't exist in the local DynamoDB instance. This happens because DynamoDB Local stores data in memory and loses it when the container restarts.
+-
+-**Fix:** run the setup script again (the container must be running):
+-```bash
+-node scripts/setup-local-db.js
+-```
+-
+-Verify the tables exist using the Node script — do NOT use the AWS CLI for this, as it operates under a different credential namespace:
+-```bash
+-node -e "
+-const { DynamoDBClient, ListTablesCommand } = require('@aws-sdk/client-dynamodb');
+-const client = new DynamoDBClient({
+-  region: 'local',
+-  endpoint: 'http://localhost:8000',
+-  credentials: { accessKeyId: 'local', secretAccessKey: 'local' }
+-});
+-client.send(new ListTablesCommand({})).then(r => console.log('Tables:', r.TableNames)).catch(console.error);
+-"
+-```
+-
+-> ⚠️ **Why not `aws dynamodb list-tables --endpoint-url http://localhost:8000`?**
+-> The AWS CLI uses a different credential namespace inside DynamoDB Local than
+-> the SDK does. The CLI may show tables that the app cannot see, or show empty
+-> when tables actually exist under the SDK's namespace. Always use the Node
+-> command above to verify what the app actually sees.
+-
+----
+-
+-### `CredentialsProviderError: Could not load credentials from any providers`
+-
+-The AWS CLI is not configured. Run:
+-```bash
+-aws configure
+-```
+-And enter these fake local values (no real AWS account needed):
+-```
+-AWS Access Key ID: local
+-AWS Secret Access Key: local
+-Default region name: us-east-1
+-Default output format: json
+-```
+-
+----
+-
+-### `Failed to resolve variable '/url-shortener/JSECRET' with resolver 'ssm'`
+-
+-Your `serverless.yml` is trying to fetch `JSECRET` from AWS SSM but you have no AWS credentials configured. Make sure your `.env` has:
+-```
+-JSECRET=your-secret-key-here
+-```
+-And that `serverless.yml` uses `${env:JSECRET}` not `${ssm:...}` for local dev.
+-
+----
+-
+-### `DynamoDB Local is not running`
+-
+-The Docker container has stopped. Restart it and recreate the tables:
+ ```bash
+-docker run -d -p 8000:8000 amazon/dynamodb-local
+-node scripts/setup-local-db.js
++JSECRET=your-production-secret npx serverless@4 deploy --stage prod
+ ```
+ 
+----
+-
+-### Tables keep disappearing between sessions
++Deployed URLs include the stage, for example `/prod/links`.
+ 
+-DynamoDB Local runs in-memory by default. To persist data across container restarts, mount a volume:
+-```bash
+-docker run -d -p 8000:8000 \
+-  -v $(pwd)/.dynamodb:/home/dynamodblocal/data \
+-  amazon/dynamodb-local \
+-  -jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data
+-```
++## Layout
+ 
+-Then add `.dynamodb/` to your `.gitignore`.
+\ No newline at end of file
++| Path | Contents |
++|---|---|
++| `handler.js`, `auth/`, `service/`, `model/` | HTTP API |
++| `analytics.js` | SQS consumer for click events |
++| `rollup.js` | Daily top 10 summary |
++| `local/server.js` | Local server, not deployed |
++| `serverless.yml` | AWS infrastructure |
+diff --git a/analytics.js b/analytics.js
+index fd023a5..aaca32a 100644
+--- a/analytics.js
++++ b/analytics.js
+@@ -3,23 +3,21 @@
+ const clicks = require("./model/clicks");
+ const links = require("./model/links");
+ 
+-// Triggered by SQS — processes click events in batches
+-module.exports.handler = async (event) => {
++// Triggered by SQS. Failed messages are reported back so SQS retries only those.
++module.exports.handler = async ({ Records }) => {
+   const results = await Promise.allSettled(
+-    event.Records.map(async (record) => {
+-      const { code, ip, userAgent, referer } = JSON.parse(record.body);
+-      await Promise.all([
+-        clicks.record({ code, ip, userAgent, referer }),
+-        links.incrementClicks(code),
+-      ]);
+-      console.log(`Recorded click for code: ${code}`);
++    Records.map(async (record) => {
++      const click = JSON.parse(record.body);
++      await Promise.all([clicks.record(click), links.incrementClicks(click.code)]);
+     })
+   );
+ 
+-  // Log any failures but don't throw — failed messages go back to SQS for retry
++  const batchItemFailures = [];
+   results.forEach((result, i) => {
+     if (result.status === "rejected") {
+       console.error(`Failed to process record ${i}:`, result.reason);
++      batchItemFailures.push({ itemIdentifier: Records[i].messageId });
+     }
+   });
+-};
+\ No newline at end of file
++  return { batchItemFailures };
++};
+diff --git a/auth/auth.js b/auth/auth.js
+index a43fcae..9913dd7 100644
+--- a/auth/auth.js
++++ b/auth/auth.js
+@@ -1,61 +1,34 @@
+ "use strict";
+ 
+-require("dotenv").config();
+ const bcrypt = require("bcryptjs");
+ const jwt = require("jsonwebtoken");
+ const users = require("../model/users");
++const { json, error, handle } = require("../lib/http");
+ 
+-const JSECRET = process.env.JSECRET;
+-const JWT_EXPIRATION_TIME = process.env.JWT_EXPIRATION_TIME || "8h";
++const { JSECRET, JWT_EXPIRATION_TIME = "8h" } = process.env;
+ const SALT_ROUNDS = 10;
+ 
+-const ok = (body) => ({
+-  statusCode: 200,
+-  headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+-  body: JSON.stringify(body),
+-});
+-
+-const err = (statusCode, message) => ({
+-  statusCode,
+-  headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+-  body: JSON.stringify({ error: message }),
+-});
+-
+-module.exports.register = async (event) => {
+-  try {
++module.exports.register = handle(
++  "Could not create user",
++  async (event) => {
+     const { username, password } = JSON.parse(event.body);
+-    if (!username || !password)
+-      return err(400, "username and password are required");
+-    if (password.length < 8)
+-      return err(400, "password must be at least 8 characters");
++    if (!username || !password) return error(400, "username and password are required");
++    if (password.length < 8) return error(400, "password must be at least 8 characters");
+ 
+     const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
+-    const user = await users.create({ username, hashedPassword });
+-    return ok({ message: "User created successfully", username: user.username });
+-  } catch (e) {
+-    if (e.name === "ConditionalCheckFailedException")
+-      return err(409, "Username already taken");
+-    console.error("register error:", e);
+-    return err(500, "Could not create user");
+-  }
+-};
++    await users.create({ username, hashedPassword });
++    return json(200, { message: "User created successfully", username });
++  },
++  [409, "Username already taken"]
++);
+ 
+-module.exports.login = async (event) => {
+-  try {
+-    const { username, password } = JSON.parse(event.body);
+-    if (!username || !password)
+-      return err(400, "username and password are required");
+-
+-    const user = await users.findByUsername(username);
+-    if (!user) return err(401, "Invalid credentials");
++module.exports.login = handle("Could not log in", async (event) => {
++  const { username, password } = JSON.parse(event.body);
++  if (!username || !password) return error(400, "username and password are required");
+ 
+-    const valid = await bcrypt.compare(password, user.password);
+-    if (!valid) return err(401, "Invalid credentials");
++  const user = await users.findByUsername(username);
++  const valid = user && (await bcrypt.compare(password, user.password));
++  if (!valid) return error(401, "Invalid credentials");
+ 
+-    const token = jwt.sign({ username }, JSECRET, { expiresIn: JWT_EXPIRATION_TIME });
+-    return ok({ token });
+-  } catch (e) {
+-    console.error("login error:", e);
+-    return err(500, "Could not log in");
+-  }
+-};
+\ No newline at end of file
++  return json(200, { token: jwt.sign({ username }, JSECRET, { expiresIn: JWT_EXPIRATION_TIME }) });
++});
+diff --git a/auth/authorize.js b/auth/authorize.js
+index ebaabf6..83d8423 100644
+--- a/auth/authorize.js
++++ b/auth/authorize.js
+@@ -1,24 +1,22 @@
+ "use strict";
+ 
+-require("dotenv").config();
+ const jwt = require("jsonwebtoken");
+-const { buildIAMPolicy } = require("./iamPolicy");
+ 
+-const JSECRET = process.env.JSECRET;
++const { JSECRET } = process.env;
+ 
+ module.exports.handler = (event, _context, callback) => {
+-  const token = event.authorizationToken;
+   try {
+-    const decoded = jwt.verify(token, JSECRET);
+-    const policy = buildIAMPolicy(
+-      decoded.username,
+-      "Allow",
+-      event.methodArn,
+-      { username: decoded.username }
+-    );
+-    callback(null, policy);
++    const { username } = jwt.verify(event.authorizationToken, JSECRET);
++    callback(null, {
++      principalId: username,
++      policyDocument: {
++        Version: "2012-10-17",
++        Statement: [{ Action: "execute-api:Invoke", Effect: "Allow", Resource: event.methodArn }],
++      },
++      context: { username },
++    });
+   } catch (e) {
+     console.error("authorize error:", e.message);
+     callback("Unauthorized");
+   }
+-};
+\ No newline at end of file
++};
+diff --git a/auth/iamPolicy.js b/auth/iamPolicy.js
+deleted file mode 100644
+index ceec540..0000000
+--- a/auth/iamPolicy.js
++++ /dev/null
+@@ -1,18 +0,0 @@
+-"use strict";
+-
+-const buildIAMPolicy = (userId, effect, resource, context) => ({
+-  principalId: userId,
+-  policyDocument: {
+-    Version: "2012-10-17",
+-    Statement: [
+-      {
+-        Action: "execute-api:Invoke",
+-        Effect: effect,
+-        Resource: resource,
+-      },
+-    ],
+-  },
+-  context,
+-});
+-
+-module.exports = { buildIAMPolicy };
+\ No newline at end of file
+diff --git a/compose.yaml b/compose.yaml
+new file mode 100644
+index 0000000..6cbfd39
+--- /dev/null
++++ b/compose.yaml
+@@ -0,0 +1,12 @@
++services:
++  app:
++    build: .
++    ports:
++      - "127.0.0.1:3000:3000"
++    environment:
++      JSECRET: ${JSECRET:-local-dev-secret}
++    volumes:
++      - data:/app/.data
++
++volumes:
++  data:
+diff --git a/db.js b/db.js
+index 1eef80e..57d611c 100644
+--- a/db.js
++++ b/db.js
+@@ -1,35 +1,26 @@
+ "use strict";
+ 
+-require("dotenv").config();
+-
+-const { DynamoDBClient, ListTablesCommand } = require("@aws-sdk/client-dynamodb");
++const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
+ const { DynamoDBDocumentClient } = require("@aws-sdk/lib-dynamodb");
+ 
+-const isOffline = process.env.IS_OFFLINE === "true";
+-const isTest = process.env.NODE_ENV === "test";
+-const useLocal = isOffline || isTest;
+-
+-const clientConfig = useLocal
+-  ? {
+-    region: "local",
+-    endpoint: "http://localhost:8000",
+-    credentials: { accessKeyId: "local", secretAccessKey: "local" },
+-  }
+-  : { region: process.env.AWS_REGION || "us-east-1" };
++// DYNAMODB_ENDPOINT is only set for local runs. In Lambda it is empty.
++const endpoint = process.env.DYNAMODB_ENDPOINT;
+ 
+-const client = new DynamoDBClient(clientConfig);
+-
+-// Verify connection on startup
+-/*
+-if (useLocal) {
+-  client.send(new ListTablesCommand({}))
+-    .then((r) => console.log("✅ DynamoDB Local connected. Tables:", r.TableNames))
+-    .catch((e) => console.error("❌ DynamoDB Local connection failed:", e.message));
+-}
+-*/
++const client = new DynamoDBClient(
++  endpoint
++    ? { endpoint, region: "local", credentials: { accessKeyId: "local", secretAccessKey: "local" } }
++    : {}
++);
+ 
+ const docClient = DynamoDBDocumentClient.from(client, {
+   marshallOptions: { removeUndefinedValues: true },
+ });
+ 
+-module.exports = { docClient };
+\ No newline at end of file
++const TABLES = {
++  users: process.env.USERS_TABLE || "users",
++  links: process.env.LINKS_TABLE || "links",
++  clicks: process.env.CLICKS_TABLE || "clicks",
++  rollups: process.env.ROLLUPS_TABLE || "rollups",
++};
++
++module.exports = { client, docClient, TABLES };
+diff --git a/handler.js b/handler.js
+index 17848d0..f75e1a1 100644
+--- a/handler.js
++++ b/handler.js
+@@ -1,20 +1,15 @@
+ "use strict";
+ 
+-require("dotenv").config();
+-
+-const auth = require("./auth/auth");
+-const linksService = require("./service/links_service");
+-
+-// Auth
+-module.exports.register = auth.register;
+-module.exports.login = auth.login;
+-
+-// Links CRUD
+-module.exports.createLink = linksService.create;
+-module.exports.getLink = linksService.getOne;
+-module.exports.getLinks = linksService.getAll;
+-module.exports.updateLink = linksService.update;
+-module.exports.deleteLink = linksService.remove;
+-
+-// Public redirect
+-module.exports.redirect = linksService.redirect;
+\ No newline at end of file
++const { register, login } = require("./auth/auth");
++const links = require("./service/links_service");
++
++module.exports = {
++  register,
++  login,
++  createLink: links.create,
++  getLink: links.getOne,
++  getLinks: links.getAll,
++  updateLink: links.update,
++  deleteLink: links.remove,
++  redirect: links.redirect,
++};
+diff --git a/lib/http.js b/lib/http.js
+new file mode 100644
+index 0000000..06aef9e
+--- /dev/null
++++ b/lib/http.js
+@@ -0,0 +1,23 @@
++"use strict";
++
++const json = (statusCode, body) => ({
++  statusCode,
++  headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
++  body: JSON.stringify(body),
++});
++
++const error = (statusCode, message) => json(statusCode, { error: message });
++
++// Wraps a handler so unexpected errors are logged and returned as JSON.
++// `conflict` is the response for a failed DynamoDB condition check.
++const handle = (failure, fn, conflict) => async (event) => {
++  try {
++    return await fn(event);
++  } catch (e) {
++    if (conflict && e.name === "ConditionalCheckFailedException") return error(...conflict);
++    console.error(`${failure}:`, e);
++    return error(500, failure);
++  }
++};
++
++module.exports = { json, error, handle };
+diff --git a/local/server.js b/local/server.js
+new file mode 100644
+index 0000000..e477ab1
+--- /dev/null
++++ b/local/server.js
+@@ -0,0 +1,147 @@
++"use strict";
++
++// Local stand-in for API Gateway, DynamoDB and SQS. Not deployed.
++const http = require("http");
++const path = require("path");
++const fs = require("fs");
++
++const root = path.join(__dirname, "..");
++const envFile = path.join(root, ".env");
++if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
++if (!process.env.JSECRET) {
++  console.error("JSECRET is not set. Run ./setup.sh first.");
++  process.exit(1);
++}
++
++const PORT = Number(process.env.PORT || 3000);
++const HOST = process.env.HOST || "127.0.0.1";
++
++const startDatabase = async () => {
++  if (process.env.DYNAMODB_ENDPOINT) return; // use your own DynamoDB Local
++  const dynalite = require("dynalite");
++  const db = dynalite({ path: path.join(root, ".data"), createTableMs: 0 });
++  await new Promise((resolve, reject) => db.once("error", reject).listen(0, "127.0.0.1", resolve));
++  process.env.DYNAMODB_ENDPOINT = `http://127.0.0.1:${db.address().port}`;
++};
++
++const createTables = async () => {
++  const { CreateTableCommand, waitUntilTableExists } = require("@aws-sdk/client-dynamodb");
++  const { client, TABLES } = require("../db");
++
++  const keys = (...names) =>
++    names.map((AttributeName, i) => ({ AttributeName, KeyType: i ? "RANGE" : "HASH" }));
++
++  const create = async (TableName, KeySchema, extra = {}, extraAttributes = []) => {
++    const names = [...KeySchema.map((k) => k.AttributeName), ...extraAttributes];
++    try {
++      await client.send(
++        new CreateTableCommand({
++          TableName,
++          KeySchema,
++          AttributeDefinitions: names.map((AttributeName) => ({ AttributeName, AttributeType: "S" })),
++          BillingMode: "PAY_PER_REQUEST",
++          ...extra,
++        })
++      );
++    } catch (e) {
++      if (e.name !== "ResourceInUseException") throw e;
++    }
++    await waitUntilTableExists({ client, maxWaitTime: 30, minDelay: 1 }, { TableName });
++  };
++
++  // Keep in sync with the resources in serverless.yml
++  await create(TABLES.users, keys("username"));
++  await create(
++    TABLES.links,
++    keys("code"),
++    {
++      GlobalSecondaryIndexes: [
++        { IndexName: "username-index", KeySchema: keys("username"), Projection: { ProjectionType: "ALL" } },
++      ],
++    },
++    ["username"]
++  );
++  await create(TABLES.clicks, keys("code", "timestamp"));
++  await create(TABLES.rollups, keys("date"));
++};
++
++const main = async () => {
++  await startDatabase();
++  await createTables();
++
++  // Required after the database is up, because they read env vars on load
++  const handlers = require("../handler");
++  const { handler: authorize } = require("../auth/authorize");
++  const { handler: recordClicks } = require("../analytics");
++
++  // [method, path, handler, needs auth]
++  const routes = [
++    ["POST", /^\/auth\/register$/, handlers.register],
++    ["POST", /^\/auth\/login$/, handlers.login],
++    ["POST", /^\/links$/, handlers.createLink, true],
++    ["GET", /^\/links$/, handlers.getLinks, true],
++    ["GET", /^\/links\/(?<id>[^/]+)$/, handlers.getLink, true],
++    ["PUT", /^\/links\/(?<id>[^/]+)$/, handlers.updateLink, true],
++    ["DELETE", /^\/links\/(?<id>[^/]+)$/, handlers.deleteLink, true],
++    ["GET", /^\/(?<code>[^/]+)$/, handlers.redirect],
++  ];
++
++  const authenticate = (authorizationToken) =>
++    new Promise((resolve) =>
++      authorize({ authorizationToken, methodArn: "local" }, {}, (err, policy) =>
++        resolve(err ? null : policy.context)
++      )
++    );
++
++  const dispatch = async (req) => {
++    const { pathname } = new URL(req.url, "http://localhost");
++    const route = routes.find(([method, regex]) => method === req.method && regex.test(pathname));
++    if (!route) return { statusCode: 404, body: "Not found" };
++    const [, regex, handler, needsAuth] = route;
++
++    const chunks = [];
++    for await (const chunk of req) chunks.push(chunk);
++
++    const event = {
++      body: Buffer.concat(chunks).toString(),
++      pathParameters: { ...pathname.match(regex).groups },
++      headers: { "User-Agent": req.headers["user-agent"], Referer: req.headers.referer },
++      requestContext: { identity: { sourceIp: req.socket.remoteAddress } },
++    };
++    if (needsAuth) {
++      event.requestContext.authorizer = await authenticate(req.headers.authorization);
++      if (!event.requestContext.authorizer) return { statusCode: 401, body: "Unauthorized" };
++    }
++
++    const response = await handler(event);
++
++    // There is no queue locally, so record the click directly
++    if (handler === handlers.redirect && response.statusCode === 301) {
++      const click = {
++        code: event.pathParameters.code,
++        ip: event.requestContext.identity.sourceIp,
++        userAgent: event.headers["User-Agent"],
++        referer: event.headers.Referer,
++      };
++      await recordClicks({ Records: [{ body: JSON.stringify(click) }] });
++    }
++    return response;
++  };
++
++  http
++    .createServer(async (req, res) => {
++      try {
++        const { statusCode, headers, body } = await dispatch(req);
++        res.writeHead(statusCode, headers).end(body);
++      } catch (e) {
++        console.error(e);
++        res.writeHead(500).end("Internal error");
++      }
++    })
++    .listen(PORT, HOST, () => console.log(`Listening on http://localhost:${PORT}`));
++};
++
++main().catch((e) => {
++  console.error("Startup failed:", e);
++  process.exit(1);
++});
+diff --git a/model/clicks.js b/model/clicks.js
+index a41a221..e9c85c5 100644
+--- a/model/clicks.js
++++ b/model/clicks.js
+@@ -1,32 +1,18 @@
+ "use strict";
+ 
+-const { PutCommand, QueryCommand } = require("@aws-sdk/lib-dynamodb");
+-const { docClient } = require("../db");
+-
+-const TABLE = process.env.CLICKS_TABLE || "clicks";
++const { PutCommand } = require("@aws-sdk/lib-dynamodb");
++const { docClient, TABLES } = require("../db");
+ 
+ const record = async ({ code, ip, userAgent, referer }) => {
+-  const item = {
++  const Item = {
+     code,
+     timestamp: new Date().toISOString(),
+     ip: ip || "unknown",
+     userAgent: userAgent || "unknown",
+     referer: referer || "direct",
+   };
+-  await docClient.send(new PutCommand({ TableName: TABLE, Item: item }));
+-  return item;
+-};
+-
+-const findByCode = async (code) => {
+-  const result = await docClient.send(
+-    new QueryCommand({
+-      TableName: TABLE,
+-      KeyConditionExpression: "code = :code",
+-      ExpressionAttributeValues: { ":code": code },
+-      ScanIndexForward: false, // newest first
+-    })
+-  );
+-  return result.Items || [];
++  await docClient.send(new PutCommand({ TableName: TABLES.clicks, Item }));
++  return Item;
+ };
+ 
+-module.exports = { record, findByCode };
+\ No newline at end of file
++module.exports = { record };
+diff --git a/model/links.js b/model/links.js
+index 39488df..1e9c39c 100644
+--- a/model/links.js
++++ b/model/links.js
+@@ -7,74 +7,61 @@ const {
+   DeleteCommand,
+   QueryCommand,
+ } = require("@aws-sdk/lib-dynamodb");
+-const { docClient } = require("../db");
++const { docClient, TABLES } = require("../db");
+ 
+-const TABLE = process.env.LINKS_TABLE || "links";
++const TableName = TABLES.links;
+ 
+ const create = async ({ code, url, username }) => {
+-  const item = {
+-    code,
+-    url,
+-    username,
+-    clicks: 0,
+-    createdAt: new Date().toISOString(),
+-    updatedAt: new Date().toISOString(),
+-  };
+-  await docClient.send(new PutCommand({ TableName: TABLE, Item: item }));
+-  return item;
++  const now = new Date().toISOString();
++  const Item = { code, url, username, clicks: 0, createdAt: now, updatedAt: now };
++  await docClient.send(
++    new PutCommand({ TableName, Item, ConditionExpression: "attribute_not_exists(code)" })
++  );
++  return Item;
+ };
+ 
+ const findByCode = async (code) => {
+-  const result = await docClient.send(
+-    new GetCommand({ TableName: TABLE, Key: { code } })
+-  );
+-  return result.Item || null;
++  const { Item } = await docClient.send(new GetCommand({ TableName, Key: { code } }));
++  return Item || null;
+ };
+ 
+ const findByUser = async (username) => {
+-  const result = await docClient.send(
++  const { Items } = await docClient.send(
+     new QueryCommand({
+-      TableName: TABLE,
++      TableName,
+       IndexName: "username-index",
+       KeyConditionExpression: "username = :username",
+       ExpressionAttributeValues: { ":username": username },
+     })
+   );
+-  return result.Items || [];
++  return Items || [];
+ };
+ 
+ const update = async (code, { url }) => {
+-  const result = await docClient.send(
++  const { Attributes } = await docClient.send(
+     new UpdateCommand({
+-      TableName: TABLE,
++      TableName,
+       Key: { code },
+       UpdateExpression: "SET #url = :url, updatedAt = :updatedAt",
+       ConditionExpression: "attribute_exists(code)",
+       ExpressionAttributeNames: { "#url": "url" },
+-      ExpressionAttributeValues: {
+-        ":url": url,
+-        ":updatedAt": new Date().toISOString(),
+-      },
++      ExpressionAttributeValues: { ":url": url, ":updatedAt": new Date().toISOString() },
+       ReturnValues: "ALL_NEW",
+     })
+   );
+-  return result.Attributes;
++  return Attributes;
+ };
+ 
+ const remove = async (code) => {
+   await docClient.send(
+-    new DeleteCommand({
+-      TableName: TABLE,
+-      Key: { code },
+-      ConditionExpression: "attribute_exists(code)",
+-    })
++    new DeleteCommand({ TableName, Key: { code }, ConditionExpression: "attribute_exists(code)" })
+   );
+ };
+ 
+ const incrementClicks = async (code) => {
+   await docClient.send(
+     new UpdateCommand({
+-      TableName: TABLE,
++      TableName,
+       Key: { code },
+       UpdateExpression: "ADD clicks :one",
+       ExpressionAttributeValues: { ":one": 1 },
+@@ -82,4 +69,4 @@ const incrementClicks = async (code) => {
+   );
+ };
+ 
+-module.exports = { create, findByCode, findByUser, update, remove, incrementClicks };
+\ No newline at end of file
++module.exports = { create, findByCode, findByUser, update, remove, incrementClicks };
+diff --git a/model/users.js b/model/users.js
+index 3c15794..464c959 100644
+--- a/model/users.js
++++ b/model/users.js
+@@ -1,31 +1,21 @@
+ "use strict";
+ 
+-const TABLE = process.env.USERS_TABLE || "users";
+ const { PutCommand, GetCommand } = require("@aws-sdk/lib-dynamodb");
+-const { docClient } = require("../db");
++const { docClient, TABLES } = require("../db");
+ 
++const TableName = TABLES.users;
+ 
+ const create = async ({ username, hashedPassword }) => {
+-  const item = {
+-    username,
+-    password: hashedPassword,
+-    createdAt: new Date().toISOString(),
+-  };
++  const Item = { username, password: hashedPassword, createdAt: new Date().toISOString() };
+   await docClient.send(
+-    new PutCommand({
+-      TableName: TABLE,
+-      Item: item,
+-      ConditionExpression: "attribute_not_exists(username)",
+-    })
++    new PutCommand({ TableName, Item, ConditionExpression: "attribute_not_exists(username)" })
+   );
+-  return { username, createdAt: item.createdAt };
++  return { username, createdAt: Item.createdAt };
+ };
+ 
+ const findByUsername = async (username) => {
+-  const result = await docClient.send(
+-    new GetCommand({ TableName: TABLE, Key: { username } })
+-  );
+-  return result.Item || null;
++  const { Item } = await docClient.send(new GetCommand({ TableName, Key: { username } }));
++  return Item || null;
+ };
+ 
+-module.exports = { create, findByUsername };
+\ No newline at end of file
++module.exports = { create, findByUsername };
+diff --git a/package-lock.json b/package-lock.json
+index 5be40f2..c32b5ac 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -13,15 +13,13 @@
+         "@aws-sdk/client-sqs": "^3.1200.0",
+         "@aws-sdk/lib-dynamodb": "^3.1200.0",
+         "bcryptjs": "^3.0.3",
+-        "dotenv": "^18.0.10",
+-        "jsonwebtoken": "^9.0.3",
+-        "lodash": "^4.18.1"
++        "jsonwebtoken": "^9.0.3"
+       },
+       "devDependencies": {
+         "aws-sdk-client-mock": "^4.1.0",
+         "aws-sdk-client-mock-jest": "^4.1.0",
+-        "jest": "^30.2.0",
+-        "serverless-offline": "^14.9.3"
++        "dynalite": "^4.0.0",
++        "jest": "^30.2.0"
+       }
+     },
+     "node_modules/@aws-sdk/client-dynamodb": {
+@@ -45,26 +43,6 @@
+         "node": ">=20.0.0"
+       }
+     },
+-    "node_modules/@aws-sdk/client-lambda": {
+-      "version": "3.1199.0",
+-      "resolved": "https://registry.npmjs.org/@aws-sdk/client-lambda/-/client-lambda-3.1199.0.tgz",
+-      "integrity": "sha512-6FeR8hBiiFHY4GRho/ARRPOhDAhyjBplP6Guo7VDzGCiiefjFY92fxEzoTsbGoJ+a4QB3v2o+FkDMgtn8WbZKg==",
+-      "dev": true,
+-      "license": "Apache-2.0",
+-      "dependencies": {
+-        "@aws-sdk/core": "^3.982.4",
+-        "@aws-sdk/credential-provider-node": "^3.973.4",
+-        "@aws-sdk/types": "^3.975.3",
+-        "@smithy/core": "^3.44.0",
+-        "@smithy/fetch-http-handler": "^5.8.1",
+-        "@smithy/node-http-handler": "^4.14.2",
+-        "@smithy/types": "^4.22.0",
+-        "tslib": "^2.6.2"
+-      },
+-      "engines": {
+-        "node": ">=20.0.0"
+-      }
+-    },
+     "node_modules/@aws-sdk/client-sqs": {
+       "version": "3.1200.0",
+       "resolved": "https://registry.npmjs.org/@aws-sdk/client-sqs/-/client-sqs-3.1200.0.tgz",
+@@ -754,981 +732,178 @@
+       "license": "MIT",
+       "dependencies": {
+         "@babel/helper-plugin-utils": "^7.10.4"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-nullish-coalescing-operator": {
+-      "version": "7.8.3",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-nullish-coalescing-operator/-/plugin-syntax-nullish-coalescing-operator-7.8.3.tgz",
+-      "integrity": "sha512-aSff4zPII1u2QD7y+F8oDsz19ew4IGEJg9SVW+bqwpwtfFleiQDMdzA/R+UlWDzfnHFCxxleFT0PMIrR36XLNQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.8.0"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-numeric-separator": {
+-      "version": "7.10.4",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-numeric-separator/-/plugin-syntax-numeric-separator-7.10.4.tgz",
+-      "integrity": "sha512-9H6YdfkcK/uOnY/K7/aA2xpzaAgkQn37yzWUMRK7OaPOqOpGS1+n0H5hxT9AUw9EsSjPW8SVyMJwYRtWs3X3ug==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.10.4"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-object-rest-spread": {
+-      "version": "7.8.3",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-object-rest-spread/-/plugin-syntax-object-rest-spread-7.8.3.tgz",
+-      "integrity": "sha512-XoqMijGZb9y3y2XskN+P1wUGiVwWZ5JmoDRwx5+3GmEplNyVM2s2Dg8ILFQm8rWM48orGy5YpI5Bl8U1y7ydlA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.8.0"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-optional-catch-binding": {
+-      "version": "7.8.3",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-optional-catch-binding/-/plugin-syntax-optional-catch-binding-7.8.3.tgz",
+-      "integrity": "sha512-6VPD0Pc1lpTqw0aKoeRTMiB+kWhAoT24PA+ksWSBrFtl5SIRVpZlwN3NNPQjehA2E/91FV3RjLWoVTglWcSV3Q==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.8.0"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-optional-chaining": {
+-      "version": "7.8.3",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-optional-chaining/-/plugin-syntax-optional-chaining-7.8.3.tgz",
+-      "integrity": "sha512-KoK9ErH1MBlCPxV0VANkXW2/dw4vlbGDrFgz8bmUsBGYkFRcbRwMh6cIJubdPrkxRwuGdtCk0v/wPTKbQgBjkg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.8.0"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-private-property-in-object": {
+-      "version": "7.14.5",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-private-property-in-object/-/plugin-syntax-private-property-in-object-7.14.5.tgz",
+-      "integrity": "sha512-0wVnp9dxJ72ZUJDV27ZfbSj6iHLoytYZmh3rFcxNnvsJF3ktkzLDZPy/mA17HGsaQT3/DQsWYX1f1QGWkCoVUg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.14.5"
+-      },
+-      "engines": {
+-        "node": ">=6.9.0"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-top-level-await": {
+-      "version": "7.14.5",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-top-level-await/-/plugin-syntax-top-level-await-7.14.5.tgz",
+-      "integrity": "sha512-hx++upLv5U1rgYfwe1xBQUhRmU41NEvpUvrp8jkrSCdvGSnM5/qdRMtylJ6PG5OFkBaHkbTAKTnd3/YyESRHFw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.14.5"
+-      },
+-      "engines": {
+-        "node": ">=6.9.0"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/plugin-syntax-typescript": {
+-      "version": "7.29.17",
+-      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-typescript/-/plugin-syntax-typescript-7.29.17.tgz",
+-      "integrity": "sha512-C1v4jKWUnV9aoCTbc7YSmxKflPzi0Geuh+mc7xuLSpNiRr3mO4i4elL8u97Ij9XKj9Iqy2aFnc1l1AMWL4DhbQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-plugin-utils": "^7.29.17"
+-      },
+-      "engines": {
+-        "node": ">=6.9.0"
+-      },
+-      "peerDependencies": {
+-        "@babel/core": "^7.0.0-0"
+-      }
+-    },
+-    "node_modules/@babel/template": {
+-      "version": "7.29.17",
+-      "resolved": "https://registry.npmjs.org/@babel/template/-/template-7.29.17.tgz",
+-      "integrity": "sha512-D4nOLKOzIBwn7/Z78h3UPEwzFObmPVTukBJ9+63BijgMVeLj6mQ77FJb6YCZ4QBo6VjAk/yj4QnpKusTcBy6vA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/code-frame": "^7.29.17",
+-        "@babel/parser": "^7.29.17",
+-        "@babel/types": "^7.29.17"
+-      },
+-      "engines": {
+-        "node": ">=6.9.0"
+-      }
+-    },
+-    "node_modules/@babel/traverse": {
+-      "version": "7.29.20",
+-      "resolved": "https://registry.npmjs.org/@babel/traverse/-/traverse-7.29.20.tgz",
+-      "integrity": "sha512-yJWBUn9KwtMmRXwyAd0fSntKcxke1Mre5zP58Img03DpZnp1Rz/w4OFAn0y/7Jz3EaaonB8ENwe68URV8d8Rhg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/code-frame": "^7.29.20",
+-        "@babel/generator": "^7.29.20",
+-        "@babel/helper-globals": "^7.29.17",
+-        "@babel/parser": "^7.29.20",
+-        "@babel/template": "^7.29.17",
+-        "@babel/types": "^7.29.20",
+-        "debug": "^4.3.1"
+-      },
+-      "engines": {
+-        "node": ">=6.9.0"
+-      }
+-    },
+-    "node_modules/@babel/types": {
+-      "version": "7.29.20",
+-      "resolved": "https://registry.npmjs.org/@babel/types/-/types-7.29.20.tgz",
+-      "integrity": "sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@babel/helper-string-parser": "^7.29.20",
+-        "@babel/helper-validator-identifier": "^7.29.20"
+-      },
+-      "engines": {
+-        "node": ">=6.9.0"
+-      }
+-    },
+-    "node_modules/@bcoe/v8-coverage": {
+-      "version": "0.2.3",
+-      "resolved": "https://registry.npmjs.org/@bcoe/v8-coverage/-/v8-coverage-0.2.3.tgz",
+-      "integrity": "sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+-    "node_modules/@esbuild/aix-ppc64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/aix-ppc64/-/aix-ppc64-0.28.2.tgz",
+-      "integrity": "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==",
+-      "cpu": [
+-        "ppc64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "aix"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/android-arm": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/android-arm/-/android-arm-0.28.2.tgz",
+-      "integrity": "sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==",
+-      "cpu": [
+-        "arm"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "android"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/android-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/android-arm64/-/android-arm64-0.28.2.tgz",
+-      "integrity": "sha512-5YfKeeI8qWfBZIX+u2xZC3Zlb3Os/gLS2sbEKM+I4ZOcsWmHS2WLysCcQZDAFRslDUU5Oiq44gf6PYN1vGwG5A==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "android"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/android-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/android-x64/-/android-x64-0.28.2.tgz",
+-      "integrity": "sha512-O387ite7SzUyCcy3JQX4P4bLtEA7bLLkx+esve5JHnyYfNTxcVpXZo9jhdB0lTKN44gztELTdU7nS8Nr16Fs1Q==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "android"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/darwin-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
+-      "integrity": "sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "darwin"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/darwin-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz",
+-      "integrity": "sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "darwin"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/freebsd-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-arm64/-/freebsd-arm64-0.28.2.tgz",
+-      "integrity": "sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "freebsd"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/freebsd-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-x64/-/freebsd-x64-0.28.2.tgz",
+-      "integrity": "sha512-78XJTJkvPs0kz2w61301PJjXl4g7q3JqiYMZ/M/yVI73EHBrCRTgkhu9oqG7vPqq+a/yadEW8aD+agKlk5xrmg==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "freebsd"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-arm": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm/-/linux-arm-0.28.2.tgz",
+-      "integrity": "sha512-XlDnu2q5yoqems+xay6wSAcg9DDD7K9RLKZEBOMZm3ckNpJBvOX20tSfby8KfrrhINDyv9V2YVZKY/SpoGJI8w==",
+-      "cpu": [
+-        "arm"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
+-      "integrity": "sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-ia32": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-ia32/-/linux-ia32-0.28.2.tgz",
+-      "integrity": "sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==",
+-      "cpu": [
+-        "ia32"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-loong64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-loong64/-/linux-loong64-0.28.2.tgz",
+-      "integrity": "sha512-buwkd8nsph4R+ajRvw0qM5Hja/TXQow3ptzWO2EbG/cqcIkHloRrdlBtQlshyYGTNFvfkfJ5tpPLVkY4DtsPfQ==",
+-      "cpu": [
+-        "loong64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-mips64el": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-mips64el/-/linux-mips64el-0.28.2.tgz",
+-      "integrity": "sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==",
+-      "cpu": [
+-        "mips64el"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-ppc64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-0.28.2.tgz",
+-      "integrity": "sha512-CAXl+Dtd9UUuJd8pKKdwh6MLm3MUMiqMPmhZ3tTSXPqfyQ3vDl6R5hZdZ/kYojK4ofXtdfSv1tFq8XzWx3heNQ==",
+-      "cpu": [
+-        "ppc64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-riscv64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-riscv64/-/linux-riscv64-0.28.2.tgz",
+-      "integrity": "sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==",
+-      "cpu": [
+-        "riscv64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-s390x": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-s390x/-/linux-s390x-0.28.2.tgz",
+-      "integrity": "sha512-3H1weTYZPxt/WOhByszQZybS9w5lKzUn1FDMsgEChbHWQwHYQQRfBxgCcZvPhjHfKyJjIievvMmEUawJrdY9Dg==",
+-      "cpu": [
+-        "s390x"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/linux-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
+-      "integrity": "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "linux"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/netbsd-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-arm64/-/netbsd-arm64-0.28.2.tgz",
+-      "integrity": "sha512-sSATRjPeDBg3pdgHoQfoYBob11Kk1FGa9lui5RIHZCoCkJa9QKlvl3/vKz2usCmYYjs7ymJR/2Nnsqe+Hjt5nw==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "netbsd"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/netbsd-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-x64/-/netbsd-x64-0.28.2.tgz",
+-      "integrity": "sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "netbsd"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/openbsd-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-arm64/-/openbsd-arm64-0.28.2.tgz",
+-      "integrity": "sha512-AL2qJILH7lNjrDmCQDvdxMfAUIv8KMNZOvrwAQ8i8//ntL9FflhOyMJ8OZSMBb8/AWXe3/5v5S20y3zCoZWKoQ==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "openbsd"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/openbsd-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-x64/-/openbsd-x64-0.28.2.tgz",
+-      "integrity": "sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "openbsd"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/openharmony-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/openharmony-arm64/-/openharmony-arm64-0.28.2.tgz",
+-      "integrity": "sha512-WkhYDmpTjLvGlScA1rwjRUmhl4k8oXR3cIbtqWmELgU/dFeHHlEllxDvdWcNJV9rbzCexB5vz8gtNewWLgCT7Q==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "openharmony"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/sunos-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/sunos-x64/-/sunos-x64-0.28.2.tgz",
+-      "integrity": "sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "sunos"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/win32-arm64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/win32-arm64/-/win32-arm64-0.28.2.tgz",
+-      "integrity": "sha512-PIhhEkE9uPBleRBrQEJpUn7MBnibZzbGzYWPmY3x+YoVg/95zbjB4CxPPOQ8l5tYYM4mMaCthF8/1DIfBQQyWQ==",
+-      "cpu": [
+-        "arm64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "win32"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/win32-ia32": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/win32-ia32/-/win32-ia32-0.28.2.tgz",
+-      "integrity": "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==",
+-      "cpu": [
+-        "ia32"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "win32"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@esbuild/win32-x64": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
+-      "integrity": "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==",
+-      "cpu": [
+-        "x64"
+-      ],
+-      "dev": true,
+-      "license": "MIT",
+-      "optional": true,
+-      "os": [
+-        "win32"
+-      ],
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+-    "node_modules/@hapi/accept": {
+-      "version": "6.0.3",
+-      "resolved": "https://registry.npmjs.org/@hapi/accept/-/accept-6.0.3.tgz",
+-      "integrity": "sha512-p72f9k56EuF0n3MwlBNThyVE5PXX40g+aQh+C/xbKrfzahM2Oispv3AXmOIU51t3j77zay1qrX7IIziZXspMlw==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/ammo": {
+-      "version": "6.0.2",
+-      "resolved": "https://registry.npmjs.org/@hapi/ammo/-/ammo-6.0.2.tgz",
+-      "integrity": "sha512-YeVEkur58mIJ2wxIuIDGKDgpiNEmLOGswggGarZu/VORUPLBjOUPiaZSl2oFZGECqt3yPSNFBiHTwOQH51U+vA==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/b64": {
+-      "version": "6.0.2",
+-      "resolved": "https://registry.npmjs.org/@hapi/b64/-/b64-6.0.2.tgz",
+-      "integrity": "sha512-lH4iev6r94FXL3EeAu65Oj7XyRzYu/dkjdtK+dMXY2jlQVdSEpv95kZBgbolck1ZP5UBPZLVnRzW1TO/hwMVww==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/boom": {
+-      "version": "10.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/boom/-/boom-10.0.1.tgz",
+-      "integrity": "sha512-ERcCZaEjdH3OgSJlyjVk8pHIFeus91CjKP3v+MpgBNp5IvGzP2l/bRiD78nqYcKPaZdbKkK5vDBVPd2ohHBlsA==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/bounce": {
+-      "version": "3.0.2",
+-      "resolved": "https://registry.npmjs.org/@hapi/bounce/-/bounce-3.0.2.tgz",
+-      "integrity": "sha512-d0XmlTi3H9HFDHhQLjg4F4auL1EY3Wqj7j7/hGDhFFe6xAbnm3qiGrXeT93zZnPH8gH+SKAFYiRzu26xkXcH3g==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/bourne": {
+-      "version": "3.0.0",
+-      "resolved": "https://registry.npmjs.org/@hapi/bourne/-/bourne-3.0.0.tgz",
+-      "integrity": "sha512-Waj1cwPXJDucOib4a3bAISsKJVb15MKi9IvmTI/7ssVEm6sywXGjVJDhl6/umt1pK1ZS7PacXU3A1PmFKHEZ2w==",
+-      "dev": true,
+-      "license": "BSD-3-Clause"
+-    },
+-    "node_modules/@hapi/call": {
+-      "version": "9.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/call/-/call-9.0.1.tgz",
+-      "integrity": "sha512-uPojQRqEL1GRZR4xXPqcLMujQGaEpyVPRyBlD8Pp5rqgIwLhtveF9PkixiKru2THXvuN8mUrLeet5fqxKAAMGg==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/catbox": {
+-      "version": "12.1.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/catbox/-/catbox-12.1.1.tgz",
+-      "integrity": "sha512-hDqYB1J+R0HtZg4iPH3LEnldoaBsar6bYp0EonBmNQ9t5CO+1CqgCul2ZtFveW1ReA5SQuze9GPSU7/aecERhw==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/podium": "^5.0.0",
+-        "@hapi/validate": "^2.0.1"
+-      }
+-    },
+-    "node_modules/@hapi/catbox-memory": {
+-      "version": "6.0.2",
+-      "resolved": "https://registry.npmjs.org/@hapi/catbox-memory/-/catbox-memory-6.0.2.tgz",
+-      "integrity": "sha512-H1l4ugoFW/ZRkqeFrIo8p1rWN0PA4MDTfu4JmcoNDvnY975o29mqoZblqFTotxNHlEkMPpIiIBJTV+Mbi+aF0g==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/content": {
+-      "version": "6.0.4",
+-      "resolved": "https://registry.npmjs.org/@hapi/content/-/content-6.0.4.tgz",
+-      "integrity": "sha512-fQVQYBxch188bJ+be6MNfHpvy/ItnVVb5CsBdRWZ1m9V3ONinwsEUnaDP5qCevH2oLEUfrdZOVv7SKahR7vzJw==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.0"
+-      }
+-    },
+-    "node_modules/@hapi/cryptiles": {
+-      "version": "6.0.3",
+-      "resolved": "https://registry.npmjs.org/@hapi/cryptiles/-/cryptiles-6.0.3.tgz",
+-      "integrity": "sha512-r6VKalpbMHz4ci3gFjFysBmhwCg70RpYZy6OkjEpdXzAYnYFX5XsW7n4YMJvuIYpnMwLxGUjK/cBhA7X3JDvXw==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1"
+-      },
+-      "engines": {
+-        "node": ">=14.0.0"
+-      }
+-    },
+-    "node_modules/@hapi/file": {
+-      "version": "3.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/file/-/file-3.0.1.tgz",
+-      "integrity": "sha512-/zR5VnKU1MJ/8ZE+eTXsIfArZLdFSiMt5AMnhS/fPf9fyivaU6E/QZlLj9/0udOpGRclHBY/SX2SOoXOnvcDsw==",
+-      "dev": true,
+-      "license": "BSD-3-Clause"
+-    },
+-    "node_modules/@hapi/h2o2": {
+-      "version": "10.0.4",
+-      "resolved": "https://registry.npmjs.org/@hapi/h2o2/-/h2o2-10.0.4.tgz",
+-      "integrity": "sha512-dvD8+Y/Okc0fh0blqaYCLIrcy0+1LqIhMr7hjk8elLQZ9mkw2hKFB9dFKuRfWf+1nvHpGlW+PwccqkdebynQbg==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/validate": "^2.0.1",
+-        "@hapi/wreck": "^18.0.1"
+-      },
+-      "engines": {
+-        "node": ">=14.0.0"
+-      }
+-    },
+-    "node_modules/@hapi/hapi": {
+-      "version": "21.4.15",
+-      "resolved": "https://registry.npmjs.org/@hapi/hapi/-/hapi-21.4.15.tgz",
+-      "integrity": "sha512-Le6VogPF9s+9iSzGYIiWWYoYvkolnJyNQzt+WGILF6iQXRN7/BlVidLRUJZvywNoe7URLpPqd7+8va0Y0qKyEg==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/accept": "^6.0.3",
+-        "@hapi/ammo": "^6.0.2",
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/bounce": "^3.0.2",
+-        "@hapi/call": "^9.0.1",
+-        "@hapi/catbox": "^12.1.1",
+-        "@hapi/catbox-memory": "^6.0.2",
+-        "@hapi/heavy": "^8.0.1",
+-        "@hapi/hoek": "^11.0.8",
+-        "@hapi/mimos": "^7.0.1",
+-        "@hapi/podium": "^5.0.2",
+-        "@hapi/shot": "^6.0.3",
+-        "@hapi/somever": "^4.1.1",
+-        "@hapi/statehood": "^8.2.3",
+-        "@hapi/subtext": "^8.1.7",
+-        "@hapi/teamwork": "^6.0.1",
+-        "@hapi/topo": "^6.0.2",
+-        "@hapi/validate": "^2.0.1"
+-      },
+-      "engines": {
+-        "node": ">=14.15.0"
+-      }
+-    },
+-    "node_modules/@hapi/heavy": {
+-      "version": "8.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/heavy/-/heavy-8.0.1.tgz",
+-      "integrity": "sha512-gBD/NANosNCOp6RsYTsjo2vhr5eYA3BEuogk6cxY0QdhllkkTaJFYtTXv46xd6qhBVMbMMqcSdtqey+UQU3//w==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/validate": "^2.0.1"
+-      }
+-    },
+-    "node_modules/@hapi/hoek": {
+-      "version": "11.0.8",
+-      "resolved": "https://registry.npmjs.org/@hapi/hoek/-/hoek-11.0.8.tgz",
+-      "integrity": "sha512-DVGVxcmIa9wtnuFU7MwD+Z5tFvG0R7PWzgsq5D3N6GZmHZBY06QxNJfwlBZHKiKYDUbeSi4ixAc9kTS5D8ODwA==",
+-      "dev": true,
+-      "license": "BSD-3-Clause"
+-    },
+-    "node_modules/@hapi/iron": {
+-      "version": "7.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/iron/-/iron-7.0.1.tgz",
+-      "integrity": "sha512-tEZnrOujKpS6jLKliyWBl3A9PaE+ppuL/+gkbyPPDb/l2KSKQyH4lhMkVb+sBhwN+qaxxlig01JRqB8dk/mPxQ==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/b64": "^6.0.1",
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/bourne": "^3.0.0",
+-        "@hapi/cryptiles": "^6.0.1",
+-        "@hapi/hoek": "^11.0.2"
+-      }
+-    },
+-    "node_modules/@hapi/mimos": {
+-      "version": "7.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/mimos/-/mimos-7.0.1.tgz",
+-      "integrity": "sha512-b79V+BrG0gJ9zcRx1VGcCI6r6GEzzZUgiGEJVoq5gwzuB2Ig9Cax8dUuBauQCFKvl2YWSWyOc8mZ8HDaJOtkew==",
+-      "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/hoek": "^11.0.2",
+-        "mime-db": "^1.52.0"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/nigel": {
+-      "version": "5.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/nigel/-/nigel-5.0.1.tgz",
+-      "integrity": "sha512-uv3dtYuB4IsNaha+tigWmN8mQw/O9Qzl5U26Gm4ZcJVtDdB1AVJOwX3X5wOX+A07qzpEZnOMBAm8jjSqGsU6Nw==",
++    "node_modules/@babel/plugin-syntax-nullish-coalescing-operator": {
++      "version": "7.8.3",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-nullish-coalescing-operator/-/plugin-syntax-nullish-coalescing-operator-7.8.3.tgz",
++      "integrity": "sha512-aSff4zPII1u2QD7y+F8oDsz19ew4IGEJg9SVW+bqwpwtfFleiQDMdzA/R+UlWDzfnHFCxxleFT0PMIrR36XLNQ==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/vise": "^5.0.1"
++        "@babel/helper-plugin-utils": "^7.8.0"
+       },
+-      "engines": {
+-        "node": ">=14.0.0"
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/pez": {
+-      "version": "6.1.4",
+-      "resolved": "https://registry.npmjs.org/@hapi/pez/-/pez-6.1.4.tgz",
+-      "integrity": "sha512-VH7syT14DLeqtgjevCvvZiL26DL0EY1UNO0BCpHH9cF0G5iisf7JqjD3KiNIkxKHtv5epo0l91+GsRKjfT1ENA==",
++    "node_modules/@babel/plugin-syntax-numeric-separator": {
++      "version": "7.10.4",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-numeric-separator/-/plugin-syntax-numeric-separator-7.10.4.tgz",
++      "integrity": "sha512-9H6YdfkcK/uOnY/K7/aA2xpzaAgkQn37yzWUMRK7OaPOqOpGS1+n0H5hxT9AUw9EsSjPW8SVyMJwYRtWs3X3ug==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/b64": "^6.0.1",
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/content": "^6.0.3",
+-        "@hapi/hoek": "^11.0.7",
+-        "@hapi/nigel": "^5.0.1"
++        "@babel/helper-plugin-utils": "^7.10.4"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/podium": {
+-      "version": "5.0.2",
+-      "resolved": "https://registry.npmjs.org/@hapi/podium/-/podium-5.0.2.tgz",
+-      "integrity": "sha512-T7gf2JYHQQfEfewTQFbsaXoZxSvuXO/QBIGljucUQ/lmPnTTNAepoIKOakWNVWvo2fMEDjycu77r8k6dhreqHA==",
++    "node_modules/@babel/plugin-syntax-object-rest-spread": {
++      "version": "7.8.3",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-object-rest-spread/-/plugin-syntax-object-rest-spread-7.8.3.tgz",
++      "integrity": "sha512-XoqMijGZb9y3y2XskN+P1wUGiVwWZ5JmoDRwx5+3GmEplNyVM2s2Dg8ILFQm8rWM48orGy5YpI5Bl8U1y7ydlA==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/teamwork": "^6.0.0",
+-        "@hapi/validate": "^2.0.1"
++        "@babel/helper-plugin-utils": "^7.8.0"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/shot": {
+-      "version": "6.0.3",
+-      "resolved": "https://registry.npmjs.org/@hapi/shot/-/shot-6.0.3.tgz",
+-      "integrity": "sha512-xKmKONUE5AxUNK+EQCSCz35UpPq4cSy6wRCFvMLCDHdyPeXsmAvwxvU4OemGqpWHtAQHyCPjnDbm/fEU9O6l/w==",
++    "node_modules/@babel/plugin-syntax-optional-catch-binding": {
++      "version": "7.8.3",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-optional-catch-binding/-/plugin-syntax-optional-catch-binding-7.8.3.tgz",
++      "integrity": "sha512-6VPD0Pc1lpTqw0aKoeRTMiB+kWhAoT24PA+ksWSBrFtl5SIRVpZlwN3NNPQjehA2E/91FV3RjLWoVTglWcSV3Q==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/validate": "^2.0.1"
++        "@babel/helper-plugin-utils": "^7.8.0"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/somever": {
+-      "version": "4.1.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/somever/-/somever-4.1.1.tgz",
+-      "integrity": "sha512-lt3QQiDDOVRatS0ionFDNrDIv4eXz58IibQaZQDOg4DqqdNme8oa0iPWcE0+hkq/KTeBCPtEOjDOBKBKwDumVg==",
++    "node_modules/@babel/plugin-syntax-optional-chaining": {
++      "version": "7.8.3",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-optional-chaining/-/plugin-syntax-optional-chaining-7.8.3.tgz",
++      "integrity": "sha512-KoK9ErH1MBlCPxV0VANkXW2/dw4vlbGDrFgz8bmUsBGYkFRcbRwMh6cIJubdPrkxRwuGdtCk0v/wPTKbQgBjkg==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/bounce": "^3.0.1",
+-        "@hapi/hoek": "^11.0.2"
++        "@babel/helper-plugin-utils": "^7.8.0"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/statehood": {
+-      "version": "8.2.3",
+-      "resolved": "https://registry.npmjs.org/@hapi/statehood/-/statehood-8.2.3.tgz",
+-      "integrity": "sha512-vJ0QxwN6lPwvQEbSh4dVvh8AKdhDWqZtCUdulYSyP8kVi4m7f3keeCLPxaq5SFvO+znUbafYgifLjozAnceX1w==",
++    "node_modules/@babel/plugin-syntax-private-property-in-object": {
++      "version": "7.14.5",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-private-property-in-object/-/plugin-syntax-private-property-in-object-7.14.5.tgz",
++      "integrity": "sha512-0wVnp9dxJ72ZUJDV27ZfbSj6iHLoytYZmh3rFcxNnvsJF3ktkzLDZPy/mA17HGsaQT3/DQsWYX1f1QGWkCoVUg==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/bounce": "^3.0.1",
+-        "@hapi/bourne": "^3.0.0",
+-        "@hapi/cryptiles": "^6.0.1",
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/iron": "^7.0.1",
+-        "@hapi/validate": "^2.0.1"
++        "@babel/helper-plugin-utils": "^7.14.5"
++      },
++      "engines": {
++        "node": ">=6.9.0"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/subtext": {
+-      "version": "8.1.7",
+-      "resolved": "https://registry.npmjs.org/@hapi/subtext/-/subtext-8.1.7.tgz",
+-      "integrity": "sha512-0kt6BjNFf808LurRe9Bhk5uTTeXo5Npdo+MLQjugYMORtI0ba0MT50saKiOETE2RKmR/r0p9x89qvmpfrOUPWQ==",
++    "node_modules/@babel/plugin-syntax-top-level-await": {
++      "version": "7.14.5",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-top-level-await/-/plugin-syntax-top-level-await-7.14.5.tgz",
++      "integrity": "sha512-hx++upLv5U1rgYfwe1xBQUhRmU41NEvpUvrp8jkrSCdvGSnM5/qdRMtylJ6PG5OFkBaHkbTAKTnd3/YyESRHFw==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/bourne": "^3.0.0",
+-        "@hapi/content": "^6.0.4",
+-        "@hapi/file": "^3.0.1",
+-        "@hapi/hoek": "^11.0.8",
+-        "@hapi/pez": "^6.1.4",
+-        "@hapi/wreck": "^18.1.4"
++        "@babel/helper-plugin-utils": "^7.14.5"
++      },
++      "engines": {
++        "node": ">=6.9.0"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/teamwork": {
+-      "version": "6.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/teamwork/-/teamwork-6.0.1.tgz",
+-      "integrity": "sha512-52OXRslUfYwXAOG8k58f2h2ngXYQGP0x5RPOo+eWA/FtyLgHjGMrE3+e9LSXP/0q2YfHAK5wj9aA9DTy1K+kyQ==",
++    "node_modules/@babel/plugin-syntax-typescript": {
++      "version": "7.29.17",
++      "resolved": "https://registry.npmjs.org/@babel/plugin-syntax-typescript/-/plugin-syntax-typescript-7.29.17.tgz",
++      "integrity": "sha512-C1v4jKWUnV9aoCTbc7YSmxKflPzi0Geuh+mc7xuLSpNiRr3mO4i4elL8u97Ij9XKj9Iqy2aFnc1l1AMWL4DhbQ==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
++      "dependencies": {
++        "@babel/helper-plugin-utils": "^7.29.17"
++      },
+       "engines": {
+-        "node": ">=14.0.0"
++        "node": ">=6.9.0"
++      },
++      "peerDependencies": {
++        "@babel/core": "^7.0.0-0"
+       }
+     },
+-    "node_modules/@hapi/topo": {
+-      "version": "6.0.2",
+-      "resolved": "https://registry.npmjs.org/@hapi/topo/-/topo-6.0.2.tgz",
+-      "integrity": "sha512-KR3rD5inZbGMrHmgPxsJ9dbi6zEK+C3ZwUwTa+eMwWLz7oijWUTWD2pMSNNYJAU6Qq+65NkxXjqHr/7LM2Xkqg==",
++    "node_modules/@babel/template": {
++      "version": "7.29.17",
++      "resolved": "https://registry.npmjs.org/@babel/template/-/template-7.29.17.tgz",
++      "integrity": "sha512-D4nOLKOzIBwn7/Z78h3UPEwzFObmPVTukBJ9+63BijgMVeLj6mQ77FJb6YCZ4QBo6VjAk/yj4QnpKusTcBy6vA==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/hoek": "^11.0.2"
++        "@babel/code-frame": "^7.29.17",
++        "@babel/parser": "^7.29.17",
++        "@babel/types": "^7.29.17"
++      },
++      "engines": {
++        "node": ">=6.9.0"
+       }
+     },
+-    "node_modules/@hapi/validate": {
+-      "version": "2.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/validate/-/validate-2.0.1.tgz",
+-      "integrity": "sha512-NZmXRnrSLK8MQ9y/CMqE9WSspgB9xA41/LlYR0k967aSZebWr4yNrpxIbov12ICwKy4APSlWXZga9jN5p6puPA==",
++    "node_modules/@babel/traverse": {
++      "version": "7.29.20",
++      "resolved": "https://registry.npmjs.org/@babel/traverse/-/traverse-7.29.20.tgz",
++      "integrity": "sha512-yJWBUn9KwtMmRXwyAd0fSntKcxke1Mre5zP58Img03DpZnp1Rz/w4OFAn0y/7Jz3EaaonB8ENwe68URV8d8Rhg==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/hoek": "^11.0.2",
+-        "@hapi/topo": "^6.0.1"
++        "@babel/code-frame": "^7.29.20",
++        "@babel/generator": "^7.29.20",
++        "@babel/helper-globals": "^7.29.17",
++        "@babel/parser": "^7.29.20",
++        "@babel/template": "^7.29.17",
++        "@babel/types": "^7.29.20",
++        "debug": "^4.3.1"
++      },
++      "engines": {
++        "node": ">=6.9.0"
+       }
+     },
+-    "node_modules/@hapi/vise": {
+-      "version": "5.0.1",
+-      "resolved": "https://registry.npmjs.org/@hapi/vise/-/vise-5.0.1.tgz",
+-      "integrity": "sha512-XZYWzzRtINQLedPYlIkSkUr7m5Ddwlu99V9elh8CSygXstfv3UnWIXT0QD+wmR0VAG34d2Vx3olqcEhRRoTu9A==",
++    "node_modules/@babel/types": {
++      "version": "7.29.20",
++      "resolved": "https://registry.npmjs.org/@babel/types/-/types-7.29.20.tgz",
++      "integrity": "sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
++      "license": "MIT",
+       "dependencies": {
+-        "@hapi/hoek": "^11.0.2"
++        "@babel/helper-string-parser": "^7.29.20",
++        "@babel/helper-validator-identifier": "^7.29.20"
++      },
++      "engines": {
++        "node": ">=6.9.0"
+       }
+     },
+-    "node_modules/@hapi/wreck": {
+-      "version": "18.1.4",
+-      "resolved": "https://registry.npmjs.org/@hapi/wreck/-/wreck-18.1.4.tgz",
+-      "integrity": "sha512-tfX48iuvpFwJ24D0b2n9FCsH3u/M2dY4oQmzTiptaTwN6a2nKAo0w7R2JC/T1muHGjSQQt/E2Sx6yi/Q+FCZ5g==",
++    "node_modules/@bcoe/v8-coverage": {
++      "version": "0.2.3",
++      "resolved": "https://registry.npmjs.org/@bcoe/v8-coverage/-/v8-coverage-0.2.3.tgz",
++      "integrity": "sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==",
+       "dev": true,
+-      "license": "BSD-3-Clause",
+-      "dependencies": {
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/bourne": "^3.0.0",
+-        "@hapi/hoek": "^11.0.8"
+-      }
++      "license": "MIT"
+     },
+     "node_modules/@isaacs/cliui": {
+       "version": "8.0.2",
+@@ -3314,32 +2489,6 @@
+         "@jridgewell/sourcemap-codec": "^1.4.14"
+       }
+     },
+-    "node_modules/@jsep-plugin/assignment": {
+-      "version": "1.4.0",
+-      "resolved": "https://registry.npmjs.org/@jsep-plugin/assignment/-/assignment-1.4.0.tgz",
+-      "integrity": "sha512-nw2Px23Eirx0PFTVoPrb3FEq9Wkmg6vxcDtt38MtBCf1G0tjLCB9cK+3seOXyiw+6+aalgYhvJabQbWwMVKlEQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">= 10.16.0"
+-      },
+-      "peerDependencies": {
+-        "jsep": "^0.4.0||^1.0.0"
+-      }
+-    },
+-    "node_modules/@jsep-plugin/regex": {
+-      "version": "1.1.0",
+-      "resolved": "https://registry.npmjs.org/@jsep-plugin/regex/-/regex-1.1.0.tgz",
+-      "integrity": "sha512-2Vkbda+XRjK6VTI6Lrh0sNBuMT8mZ51EhqMvO+V2rSdmqjs7NAGssxPZfkL23EFzYfSrvxyd1ZjOdqPQMM50og==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">= 10.16.0"
+-      },
+-      "peerDependencies": {
+-        "jsep": "^0.4.0||^1.0.0"
+-      }
+-    },
+     "node_modules/@pkgjs/parseargs": {
+       "version": "0.11.0",
+       "resolved": "https://registry.npmjs.org/@pkgjs/parseargs/-/parseargs-0.11.0.tgz",
+@@ -3754,9 +2903,6 @@
+         "arm64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3771,9 +2917,6 @@
+         "arm64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3788,9 +2931,6 @@
+         "loong64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3805,9 +2945,6 @@
+         "loong64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3822,9 +2959,6 @@
+         "ppc64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3839,9 +2973,6 @@
+         "riscv64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3856,9 +2987,6 @@
+         "riscv64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3873,9 +3001,6 @@
+         "s390x"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3890,9 +3015,6 @@
+         "x64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -3907,9 +3029,6 @@
+         "x64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -4028,36 +3147,22 @@
+         "url": "https://opencollective.com/vitest"
+       }
+     },
+-    "node_modules/ansi-align": {
+-      "version": "3.0.1",
+-      "resolved": "https://registry.npmjs.org/ansi-align/-/ansi-align-3.0.1.tgz",
+-      "integrity": "sha512-IOfwwBF5iczOjp/WeY4YxyjqAFMQoZufdQWDd19SEExbVLNXqvpzSJ/M7Za4/sCPmQ0+GRquoA7bGcINcxew6w==",
+-      "dev": true,
+-      "license": "ISC",
+-      "dependencies": {
+-        "string-width": "^4.1.0"
+-      }
+-    },
+-    "node_modules/ansi-align/node_modules/emoji-regex": {
+-      "version": "8.0.0",
+-      "resolved": "https://registry.npmjs.org/emoji-regex/-/emoji-regex-8.0.0.tgz",
+-      "integrity": "sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+-    "node_modules/ansi-align/node_modules/string-width": {
+-      "version": "4.2.3",
+-      "resolved": "https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz",
+-      "integrity": "sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==",
++    "node_modules/abstract-level": {
++      "version": "3.1.1",
++      "resolved": "https://registry.npmjs.org/abstract-level/-/abstract-level-3.1.1.tgz",
++      "integrity": "sha512-CW2gKbJFTuX1feMvOrvsVMmijAOgI9kg2Ie9Dq3gOcMt/dVVoVmqNlLcEUCT13NxHFMEajcUcVBIplbyDroDiw==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "emoji-regex": "^8.0.0",
+-        "is-fullwidth-code-point": "^3.0.0",
+-        "strip-ansi": "^6.0.1"
++        "buffer": "^6.0.3",
++        "is-buffer": "^2.0.5",
++        "level-supports": "^6.2.0",
++        "level-transcoder": "^1.0.1",
++        "maybe-combine-errors": "^1.0.0",
++        "module-error": "^1.0.1"
+       },
+       "engines": {
+-        "node": ">=8"
++        "node": ">=18"
+       }
+     },
+     "node_modules/ansi-escapes": {
+@@ -4139,16 +3244,6 @@
+         "sprintf-js": "~1.0.2"
+       }
+     },
+-    "node_modules/array-unflat-js": {
+-      "version": "0.1.3",
+-      "resolved": "https://registry.npmjs.org/array-unflat-js/-/array-unflat-js-0.1.3.tgz",
+-      "integrity": "sha512-8pljkLj4vfz2i7Tf3yB31tRrszjP8/kwIyABGfcZ1GcHlvdUB0Sbx0WzQkOPMqUBxa/bu4+/NAyHEpDtZJzlJw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=14.18.0"
+-      }
+-    },
+     "node_modules/assertion-error": {
+       "version": "2.0.1",
+       "resolved": "https://registry.npmjs.org/assertion-error/-/assertion-error-2.0.1.tgz",
+@@ -4159,6 +3254,13 @@
+         "node": ">=12"
+       }
+     },
++    "node_modules/async": {
++      "version": "3.2.6",
++      "resolved": "https://registry.npmjs.org/async/-/async-3.2.6.tgz",
++      "integrity": "sha512-htCUDlxyyCLMgaM3xXg0C0LW2xqfuQ6p05pCEIsXuyQ+a1koYKTuBMzRNwmybfLgvJDMd0r1LTn4+E0Ti6C2AA==",
++      "dev": true,
++      "license": "MIT"
++    },
+     "node_modules/aws-sdk-client-mock": {
+       "version": "4.1.0",
+       "resolved": "https://registry.npmjs.org/aws-sdk-client-mock/-/aws-sdk-client-mock-4.1.0.tgz",
+@@ -4298,6 +3400,27 @@
+       "dev": true,
+       "license": "MIT"
+     },
++    "node_modules/base64-js": {
++      "version": "1.5.1",
++      "resolved": "https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz",
++      "integrity": "sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA==",
++      "dev": true,
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/feross"
++        },
++        {
++          "type": "patreon",
++          "url": "https://www.patreon.com/feross"
++        },
++        {
++          "type": "consulting",
++          "url": "https://feross.org/support"
++        }
++      ],
++      "license": "MIT"
++    },
+     "node_modules/baseline-browser-mapping": {
+       "version": "2.11.46",
+       "resolved": "https://registry.npmjs.org/baseline-browser-mapping/-/baseline-browser-mapping-2.11.46.tgz",
+@@ -4320,73 +3443,25 @@
+         "bcrypt": "bin/bcrypt"
+       }
+     },
+-    "node_modules/bowser": {
+-      "version": "2.15.1",
+-      "resolved": "https://registry.npmjs.org/bowser/-/bowser-2.15.1.tgz",
+-      "integrity": "sha512-ma47ABeUiTsmG4McKDtGCgQSiTCatM97Mlbn13K42N1kPSFE14oN3WFMjtyL4KubhGvQTqYheKl4Qx2bJtMXLQ==",
+-      "license": "MIT"
+-    },
+-    "node_modules/boxen": {
+-      "version": "7.1.1",
+-      "resolved": "https://registry.npmjs.org/boxen/-/boxen-7.1.1.tgz",
+-      "integrity": "sha512-2hCgjEmP8YLWQ130n2FerGv7rYpfBmnmp9Uy2Le1vge6X3gZIfSmEzP5QTDElFxcvVcXlEn8Aq6MU/PZygIOog==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "ansi-align": "^3.0.1",
+-        "camelcase": "^7.0.1",
+-        "chalk": "^5.2.0",
+-        "cli-boxes": "^3.0.0",
+-        "string-width": "^5.1.2",
+-        "type-fest": "^2.13.0",
+-        "widest-line": "^4.0.1",
+-        "wrap-ansi": "^8.1.0"
+-      },
+-      "engines": {
+-        "node": ">=14.16"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/boxen/node_modules/camelcase": {
+-      "version": "7.0.1",
+-      "resolved": "https://registry.npmjs.org/camelcase/-/camelcase-7.0.1.tgz",
+-      "integrity": "sha512-xlx1yCK2Oc1APsPXDL2LdlNP6+uu8OCDdhOBSVT279M/S+y75O30C2VuD8T2ogdePBBl7PfPF4504tnLgX3zfw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=14.16"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/boxen/node_modules/chalk": {
+-      "version": "5.6.2",
+-      "resolved": "https://registry.npmjs.org/chalk/-/chalk-5.6.2.tgz",
+-      "integrity": "sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA==",
++    "node_modules/big.js": {
++      "version": "6.2.2",
++      "resolved": "https://registry.npmjs.org/big.js/-/big.js-6.2.2.tgz",
++      "integrity": "sha512-y/ie+Faknx7sZA5MfGA2xKlu0GDv8RWrXGsmlteyJQ2lvoKv9GBK/fpRMc2qlSoBAgNxrixICFCBefIq8WCQpQ==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+-        "node": "^12.17.0 || ^14.13 || >=16.0.0"
++        "node": "*"
+       },
+       "funding": {
+-        "url": "https://github.com/chalk/chalk?sponsor=1"
++        "type": "opencollective",
++        "url": "https://opencollective.com/bigjs"
+       }
+     },
+-    "node_modules/boxen/node_modules/type-fest": {
+-      "version": "2.19.0",
+-      "resolved": "https://registry.npmjs.org/type-fest/-/type-fest-2.19.0.tgz",
+-      "integrity": "sha512-RAH822pAdBgcNMAfWnCBU3CFZcfZ/i1eZjwFU/dsLKumyuuP3niueg2UAukXYF0E2AAoc82ZSSf9J0WQBinzHA==",
+-      "dev": true,
+-      "license": "(MIT OR CC0-1.0)",
+-      "engines": {
+-        "node": ">=12.20"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
++    "node_modules/bowser": {
++      "version": "2.15.1",
++      "resolved": "https://registry.npmjs.org/bowser/-/bowser-2.15.1.tgz",
++      "integrity": "sha512-ma47ABeUiTsmG4McKDtGCgQSiTCatM97Mlbn13K42N1kPSFE14oN3WFMjtyL4KubhGvQTqYheKl4Qx2bJtMXLQ==",
++      "license": "MIT"
+     },
+     "node_modules/brace-expansion": {
+       "version": "2.1.8",
+@@ -4411,6 +3486,16 @@
+         "node": ">=8"
+       }
+     },
++    "node_modules/browser-level": {
++      "version": "3.0.0",
++      "resolved": "https://registry.npmjs.org/browser-level/-/browser-level-3.0.0.tgz",
++      "integrity": "sha512-kGXtLh29jMwqKaskz5xeDLtCtN1KBz/DbQSqmvH7QdJiyGRC7RAM8PPg6gvUiNMa+wVnaxS9eSmEtP/f5ajOVw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "abstract-level": "^3.1.0"
++      }
++    },
+     "node_modules/browserslist": {
+       "version": "4.30.0",
+       "resolved": "https://registry.npmjs.org/browserslist/-/browserslist-4.30.0.tgz",
+@@ -4455,6 +3540,41 @@
+         "node-int64": "^0.4.0"
+       }
+     },
++    "node_modules/buffer": {
++      "version": "6.0.3",
++      "resolved": "https://registry.npmjs.org/buffer/-/buffer-6.0.3.tgz",
++      "integrity": "sha512-FTiCpNxtwiZZHEZbcbTIcZjERVICn9yq/pDFkTl95/AxzD1naBctN7YO68riM/gLSDY7sdrMby8hofADYuuqOA==",
++      "dev": true,
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/feross"
++        },
++        {
++          "type": "patreon",
++          "url": "https://www.patreon.com/feross"
++        },
++        {
++          "type": "consulting",
++          "url": "https://feross.org/support"
++        }
++      ],
++      "license": "MIT",
++      "dependencies": {
++        "base64-js": "^1.3.1",
++        "ieee754": "^1.2.1"
++      }
++    },
++    "node_modules/buffer-crc32": {
++      "version": "0.2.13",
++      "resolved": "https://registry.npmjs.org/buffer-crc32/-/buffer-crc32-0.2.13.tgz",
++      "integrity": "sha512-VO9Ht/+p3SN7SKWqcrgEzjGbRSJYTx+Q1pTQC0wrWqHx0vpJraQ6GtHx8tvcg1rlK1byhU5gccxgOgj7B0TDkQ==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": "*"
++      }
++    },
+     "node_modules/buffer-equal-constant-time": {
+       "version": "1.0.1",
+       "resolved": "https://registry.npmjs.org/buffer-equal-constant-time/-/buffer-equal-constant-time-1.0.1.tgz",
+@@ -4569,17 +3689,21 @@
+       "dev": true,
+       "license": "MIT"
+     },
+-    "node_modules/cli-boxes": {
++    "node_modules/classic-level": {
+       "version": "3.0.0",
+-      "resolved": "https://registry.npmjs.org/cli-boxes/-/cli-boxes-3.0.0.tgz",
+-      "integrity": "sha512-/lzGpEWL/8PfI0BmBOPRwp0c/wFNX1RdUML3jK/RcSBA9T8mZDdQpqYBKtCFTOfQbwPqWEOpjqW+Fnayc0969g==",
++      "resolved": "https://registry.npmjs.org/classic-level/-/classic-level-3.0.0.tgz",
++      "integrity": "sha512-yGy8j8LjPbN0Bh3+ygmyYvrmskVita92pD/zCoalfcC9XxZj6iDtZTAnz+ot7GG8p9KLTG+MZ84tSA4AhkgVZQ==",
+       "dev": true,
++      "hasInstallScript": true,
+       "license": "MIT",
+-      "engines": {
+-        "node": ">=10"
++      "dependencies": {
++        "abstract-level": "^3.1.0",
++        "module-error": "^1.0.1",
++        "napi-macros": "^2.2.2",
++        "node-gyp-build": "^4.3.0"
+       },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
++      "engines": {
++        "node": ">=18"
+       }
+     },
+     "node_modules/cliui": {
+@@ -4689,33 +3813,6 @@
+       "dev": true,
+       "license": "MIT"
+     },
+-    "node_modules/core-util-is": {
+-      "version": "1.0.3",
+-      "resolved": "https://registry.npmjs.org/core-util-is/-/core-util-is-1.0.3.tgz",
+-      "integrity": "sha512-ZQBvi1DcpJ4GDqanjucZ2Hj3wEO5pZDS89BWbkcrvdxksJorwUDDZamX9ldFkp9aw2lmBDLgkObEA4DWNJ9FYQ==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+-    "node_modules/croner": {
+-      "version": "11.2.1",
+-      "resolved": "https://registry.npmjs.org/croner/-/croner-11.2.1.tgz",
+-      "integrity": "sha512-hjI6YpuuHXKEuNp6JvNqqtz0KUxgTFGBoqQQ9A77kN5kF+INZdQoqFI9J7nQF8H9LXK/vKMVBt27X2qSljrd5A==",
+-      "dev": true,
+-      "funding": [
+-        {
+-          "type": "other",
+-          "url": "https://paypal.me/hexagonpp"
+-        },
+-        {
+-          "type": "github",
+-          "url": "https://github.com/sponsors/hexagon"
+-        }
+-      ],
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=18.0"
+-      }
+-    },
+     "node_modules/cross-spawn": {
+       "version": "7.1.2",
+       "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
+@@ -4774,13 +3871,6 @@
+         "node": ">=0.10.0"
+       }
+     },
+-    "node_modules/desm": {
+-      "version": "1.3.1",
+-      "resolved": "https://registry.npmjs.org/desm/-/desm-1.3.1.tgz",
+-      "integrity": "sha512-vgTAOosB1aHrmzjGnzFCbjvXbk8QAOC/36JxJhcBkeAuUy8QwRFxAWBHemiDpUB3cbrBruFUdzpUS21aocvaWg==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+     "node_modules/detect-newline": {
+       "version": "3.1.0",
+       "resolved": "https://registry.npmjs.org/detect-newline/-/detect-newline-3.1.0.tgz",
+@@ -4801,19 +3891,28 @@
+         "node": ">=0.3.1"
+       }
+     },
+-    "node_modules/dotenv": {
+-      "version": "18.0.10",
+-      "resolved": "https://registry.npmjs.org/dotenv/-/dotenv-18.0.10.tgz",
+-      "integrity": "sha512-89FAA1xchzK2mxVWdr5F/0rldwiueXs6zJM86rO66EzekR1iBdiXRthyG+m5GvkJaFH3C2LESzamTkgndmLT2A==",
+-      "license": "BSD-2-Clause",
++    "node_modules/dynalite": {
++      "version": "4.0.0",
++      "resolved": "https://registry.npmjs.org/dynalite/-/dynalite-4.0.0.tgz",
++      "integrity": "sha512-EIDzWEhyz4XT4tDuDTrp8rAV3pOyOf2ETg7htxhERQfJ7B5CPrQNMS9Un9PVCiXM5WVN1w0CxgHXztP8LqT+SA==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "dependencies": {
++        "async": "^3.2.4",
++        "big.js": "^6.2.1",
++        "buffer-crc32": "^0.2.13",
++        "lazy": "^1.0.11",
++        "level": "^10.0.0",
++        "lock": "^1.1.0",
++        "memory-level": "^3.0.0",
++        "minimist": "^1.2.8",
++        "once": "^1.4.0"
++      },
+       "bin": {
+-        "dotenv": "dist/cli.cjs"
++        "dynalite": "cli.js"
+       },
+       "engines": {
+-        "node": ">=12"
+-      },
+-      "funding": {
+-        "url": "https://dotenvx.com"
++        "node": ">=20"
+       }
+     },
+     "node_modules/eastasianwidth": {
+@@ -4869,48 +3968,6 @@
+         "is-arrayish": "^0.2.1"
+       }
+     },
+-    "node_modules/esbuild": {
+-      "version": "0.28.2",
+-      "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
+-      "integrity": "sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==",
+-      "dev": true,
+-      "hasInstallScript": true,
+-      "license": "MIT",
+-      "bin": {
+-        "esbuild": "bin/esbuild"
+-      },
+-      "engines": {
+-        "node": ">=18"
+-      },
+-      "optionalDependencies": {
+-        "@esbuild/aix-ppc64": "0.28.2",
+-        "@esbuild/android-arm": "0.28.2",
+-        "@esbuild/android-arm64": "0.28.2",
+-        "@esbuild/android-x64": "0.28.2",
+-        "@esbuild/darwin-arm64": "0.28.2",
+-        "@esbuild/darwin-x64": "0.28.2",
+-        "@esbuild/freebsd-arm64": "0.28.2",
+-        "@esbuild/freebsd-x64": "0.28.2",
+-        "@esbuild/linux-arm": "0.28.2",
+-        "@esbuild/linux-arm64": "0.28.2",
+-        "@esbuild/linux-ia32": "0.28.2",
+-        "@esbuild/linux-loong64": "0.28.2",
+-        "@esbuild/linux-mips64el": "0.28.2",
+-        "@esbuild/linux-ppc64": "0.28.2",
+-        "@esbuild/linux-riscv64": "0.28.2",
+-        "@esbuild/linux-s390x": "0.28.2",
+-        "@esbuild/linux-x64": "0.28.2",
+-        "@esbuild/netbsd-arm64": "0.28.2",
+-        "@esbuild/netbsd-x64": "0.28.2",
+-        "@esbuild/openbsd-arm64": "0.28.2",
+-        "@esbuild/openbsd-x64": "0.28.2",
+-        "@esbuild/openharmony-arm64": "0.28.2",
+-        "@esbuild/sunos-x64": "0.28.2",
+-        "@esbuild/win32-arm64": "0.28.2",
+-        "@esbuild/win32-ia32": "0.28.2",
+-        "@esbuild/win32-x64": "0.28.2"
+-      }
+-    },
+     "node_modules/escalade": {
+       "version": "3.2.0",
+       "resolved": "https://registry.npmjs.org/escalade/-/escalade-3.2.0.tgz",
+@@ -5087,6 +4144,13 @@
+         "node": "^8.16.0 || ^10.6.0 || >=11.0.0"
+       }
+     },
++    "node_modules/functional-red-black-tree": {
++      "version": "1.0.1",
++      "resolved": "https://registry.npmjs.org/functional-red-black-tree/-/functional-red-black-tree-1.0.1.tgz",
++      "integrity": "sha512-dsKNQNdj6xA3T+QlADDA7mOSlX0qiMINjn0cgr+eGHGsbSHzTabcIogz2+p/iqP1Xs6EP/sS2SbqH+brGTbq0g==",
++      "dev": true,
++      "license": "MIT"
++    },
+     "node_modules/gensync": {
+       "version": "1.0.0-beta.2",
+       "resolved": "https://registry.npmjs.org/gensync/-/gensync-1.0.0-beta.2.tgz",
+@@ -5186,12 +4250,26 @@
+         "node": ">=10.17.0"
+       }
+     },
+-    "node_modules/immediate": {
+-      "version": "3.0.6",
+-      "resolved": "https://registry.npmjs.org/immediate/-/immediate-3.0.6.tgz",
+-      "integrity": "sha512-XXOFtyqDjNDAQxVfYxuF7g9Il/IbWmmlQg2MYKOH8ExIT1qg6xc4zyS3HaEEATgs1btfzxq15ciUiY7gjSXRGQ==",
++    "node_modules/ieee754": {
++      "version": "1.2.1",
++      "resolved": "https://registry.npmjs.org/ieee754/-/ieee754-1.2.1.tgz",
++      "integrity": "sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==",
+       "dev": true,
+-      "license": "MIT"
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/feross"
++        },
++        {
++          "type": "patreon",
++          "url": "https://www.patreon.com/feross"
++        },
++        {
++          "type": "consulting",
++          "url": "https://feross.org/support"
++        }
++      ],
++      "license": "BSD-3-Clause"
+     },
+     "node_modules/import-local": {
+       "version": "3.2.0",
+@@ -5249,20 +4327,28 @@
+       "dev": true,
+       "license": "MIT"
+     },
+-    "node_modules/is-docker": {
+-      "version": "3.0.0",
+-      "resolved": "https://registry.npmjs.org/is-docker/-/is-docker-3.0.0.tgz",
+-      "integrity": "sha512-eljcgEDlEns/7AXFosB5K/2nCM4P7FQPkGc/DWLy5rmFEWvZayGrik1d9/QIY5nJ4f9YsVvBkA6kJpHn9rISdQ==",
++    "node_modules/is-buffer": {
++      "version": "2.0.5",
++      "resolved": "https://registry.npmjs.org/is-buffer/-/is-buffer-2.0.5.tgz",
++      "integrity": "sha512-i2R6zNFDwgEHJyQUtJEk0XFi1i0dPFn/oqjK3/vPCcDeJvW5NQ83V8QbicfF1SupOaB0h8ntgBC2YiE7dfyctQ==",
+       "dev": true,
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/feross"
++        },
++        {
++          "type": "patreon",
++          "url": "https://www.patreon.com/feross"
++        },
++        {
++          "type": "consulting",
++          "url": "https://feross.org/support"
++        }
++      ],
+       "license": "MIT",
+-      "bin": {
+-        "is-docker": "cli.js"
+-      },
+       "engines": {
+-        "node": "^12.20.0 || ^14.13.1 || >=16.0.0"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
++        "node": ">=4"
+       }
+     },
+     "node_modules/is-fullwidth-code-point": {
+@@ -5285,25 +4371,6 @@
+         "node": ">=6"
+       }
+     },
+-    "node_modules/is-inside-container": {
+-      "version": "1.0.0",
+-      "resolved": "https://registry.npmjs.org/is-inside-container/-/is-inside-container-1.0.0.tgz",
+-      "integrity": "sha512-KIYLCCJghfHZxqjYBE7rEy0OBuTd5xCHS7tHVgvCLkx7StIoaxwNW3hCALgEUjFfeRk+MG/Qxmp/vtETEF3tRA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "is-docker": "^3.0.0"
+-      },
+-      "bin": {
+-        "is-inside-container": "cli.js"
+-      },
+-      "engines": {
+-        "node": ">=14.16"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+     "node_modules/is-number": {
+       "version": "7.0.0",
+       "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+@@ -5327,29 +4394,6 @@
+         "url": "https://github.com/sponsors/sindresorhus"
+       }
+     },
+-    "node_modules/is-wsl": {
+-      "version": "3.1.1",
+-      "resolved": "https://registry.npmjs.org/is-wsl/-/is-wsl-3.1.1.tgz",
+-      "integrity": "sha512-e6rvdUCiQCAuumZslxRJWR/Doq4VpPR82kqclvcS0efgt430SlGIk05vdCN58+VrzgtIcfNODjozVielycD4Sw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "is-inside-container": "^1.0.0"
+-      },
+-      "engines": {
+-        "node": ">=16"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/isarray": {
+-      "version": "1.0.0",
+-      "resolved": "https://registry.npmjs.org/isarray/-/isarray-1.0.0.tgz",
+-      "integrity": "sha512-VLghIWNM6ELQzo7zwmcg0NmTVyWKYjvIeM83yjp0wRDTmUnrM678fQbcKBo6n2CJEF0szoG//ytg+TKla89ALQ==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+     "node_modules/isexe": {
+       "version": "2.0.0",
+       "resolved": "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz",
+@@ -5457,16 +4501,6 @@
+         "@pkgjs/parseargs": "^0.11.0"
+       }
+     },
+-    "node_modules/java-invoke-local": {
+-      "version": "0.0.6",
+-      "resolved": "https://registry.npmjs.org/java-invoke-local/-/java-invoke-local-0.0.6.tgz",
+-      "integrity": "sha512-gZmQKe1QrfkkMjCn8Qv9cpyJFyogTYqkP5WCobX5RNaHsJzIV/6NvAnlnouOcwKr29QrxLGDGcqYuJ+ae98s1A==",
+-      "dev": true,
+-      "license": "MIT",
+-      "bin": {
+-        "java-invoke-local": "lib/cli.js"
+-      }
+-    },
+     "node_modules/jest": {
+       "version": "30.2.0",
+       "resolved": "https://registry.npmjs.org/jest/-/jest-30.2.0.tgz",
+@@ -7687,26 +6721,6 @@
+         "node": "^18.14.0 || ^20.0.0 || ^22.0.0 || >=24.0.0"
+       }
+     },
+-    "node_modules/jose": {
+-      "version": "5.10.0",
+-      "resolved": "https://registry.npmjs.org/jose/-/jose-5.10.0.tgz",
+-      "integrity": "sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "funding": {
+-        "url": "https://github.com/sponsors/panva"
+-      }
+-    },
+-    "node_modules/js-string-escape": {
+-      "version": "1.0.1",
+-      "resolved": "https://registry.npmjs.org/js-string-escape/-/js-string-escape-1.0.1.tgz",
+-      "integrity": "sha512-Smw4xcfIQ5LVjAOuJCvN/zIodzA/BBSsluuoSykP+lUvScIi4U6RJLfwHet5cxFnCswUjISV8oAXaqaJDY3chg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">= 0.8"
+-      }
+-    },
+     "node_modules/js-tokens": {
+       "version": "4.0.0",
+       "resolved": "https://registry.npmjs.org/js-tokens/-/js-tokens-4.0.0.tgz",
+@@ -7728,16 +6742,6 @@
+         "js-yaml": "bin/js-yaml.js"
+       }
+     },
+-    "node_modules/jsep": {
+-      "version": "1.6.0",
+-      "resolved": "https://registry.npmjs.org/jsep/-/jsep-1.6.0.tgz",
+-      "integrity": "sha512-Y8Tr54CX7B5YGAwo7/n8eumidEX3Opx98RyyQVnlHqUaZcPA8uUzL2v1rshr9ypW9Q6hNjfJtg3sL+8kaNE7TA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">= 20.16.0"
+-      }
+-    },
+     "node_modules/jsesc": {
+       "version": "3.1.0",
+       "resolved": "https://registry.npmjs.org/jsesc/-/jsesc-3.1.0.tgz",
+@@ -7771,35 +6775,6 @@
+         "node": ">=6"
+       }
+     },
+-    "node_modules/jsonpath-plus": {
+-      "version": "11.3.1",
+-      "resolved": "https://registry.npmjs.org/jsonpath-plus/-/jsonpath-plus-11.3.1.tgz",
+-      "integrity": "sha512-sTpaCIBTSpCx5Xuy4LgjeRbaWBa0Vx0V4KB0eqStii2FUzCi7PfY7tSoGPd8RCP31Nlto7tKBm5l5PWYktik/A==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@jsep-plugin/assignment": "^1.4.0",
+-        "@jsep-plugin/regex": "^1.1.0",
+-        "jsep": "^1.6.0"
+-      },
+-      "bin": {
+-        "jsonpath": "bin/jsonpath-cli.js",
+-        "jsonpath-plus": "bin/jsonpath-cli.js"
+-      },
+-      "engines": {
+-        "node": ">=22.0.0"
+-      }
+-    },
+-    "node_modules/jsonschema": {
+-      "version": "1.5.0",
+-      "resolved": "https://registry.npmjs.org/jsonschema/-/jsonschema-1.5.0.tgz",
+-      "integrity": "sha512-K+A9hhqbn0f3pJX17Q/7H6yQfD/5OXgdrR5UE12gMXCiN9D5Xq2o5mddV2QEcX/bjla99ASsAAQUyMCCRWAEhw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": "*"
+-      }
+-    },
+     "node_modules/jsonwebtoken": {
+       "version": "9.0.3",
+       "resolved": "https://registry.npmjs.org/jsonwebtoken/-/jsonwebtoken-9.0.3.tgz",
+@@ -7834,19 +6809,6 @@
+         "node": ">=10"
+       }
+     },
+-    "node_modules/jszip": {
+-      "version": "3.10.2",
+-      "resolved": "https://registry.npmjs.org/jszip/-/jszip-3.10.2.tgz",
+-      "integrity": "sha512-3l+rb15IOWtUhU0H5MFqES/T6Kh7abYwjosBey/vD6hDt8zoEffkSC5Ws5SGtgVw3gBx2NEbhTeSW1+kWkpyTQ==",
+-      "dev": true,
+-      "license": "(MIT OR GPL-3.0-or-later)",
+-      "dependencies": {
+-        "lie": "~3.3.0",
+-        "pako": "~1.0.2",
+-        "readable-stream": "~2.3.6",
+-        "setimmediate": "^1.0.5"
+-      }
+-    },
+     "node_modules/just-extend": {
+       "version": "6.2.0",
+       "resolved": "https://registry.npmjs.org/just-extend/-/just-extend-6.2.0.tgz",
+@@ -7875,24 +6837,67 @@
+         "safe-buffer": "^5.0.1"
+       }
+     },
+-    "node_modules/leven": {
+-      "version": "3.1.0",
+-      "resolved": "https://registry.npmjs.org/leven/-/leven-3.1.0.tgz",
+-      "integrity": "sha512-qsda+H8jTaUaN/x5vzW2rzc+8Rw4TAQ/4KjB46IwK5VH+IlVeeeje/EoZRpiXvIqjFgK84QffqPztGI3VBLG1A==",
++    "node_modules/lazy": {
++      "version": "1.0.11",
++      "resolved": "https://registry.npmjs.org/lazy/-/lazy-1.0.11.tgz",
++      "integrity": "sha512-Y+CjUfLmIpoUCCRl0ub4smrYtGGr5AOa2AKOaWelGHOGz33X/Y/KizefGqbkwfz44+cnq/+9habclf8vOmu2LA==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+-        "node": ">=6"
++        "node": ">=0.2.0"
++      }
++    },
++    "node_modules/level": {
++      "version": "10.0.0",
++      "resolved": "https://registry.npmjs.org/level/-/level-10.0.0.tgz",
++      "integrity": "sha512-aZJvdfRr/f0VBbSRF5C81FHON47ZsC2TkGxbBezXpGGXAUEL/s6+GP73nnhAYRSCIqUNsmJjfeOF4lzRDKbUig==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "abstract-level": "^3.1.0",
++        "browser-level": "^3.0.0",
++        "classic-level": "^3.0.0"
++      },
++      "engines": {
++        "node": ">=18"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/level"
++      }
++    },
++    "node_modules/level-supports": {
++      "version": "6.2.0",
++      "resolved": "https://registry.npmjs.org/level-supports/-/level-supports-6.2.0.tgz",
++      "integrity": "sha512-QNxVXP0IRnBmMsJIh+sb2kwNCYcKciQZJEt+L1hPCHrKNELllXhvrlClVHXBYZVT+a7aTSM6StgNXdAldoab3w==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=16"
+       }
+     },
+-    "node_modules/lie": {
+-      "version": "3.3.0",
+-      "resolved": "https://registry.npmjs.org/lie/-/lie-3.3.0.tgz",
+-      "integrity": "sha512-UaiMJzeWRlEujzAuw5LokY1L5ecNQYZKfmyZ9L7wDHb/p5etKaxXhohBcrw0EYby+G/NA52vRSN4N39dxHAIwQ==",
++    "node_modules/level-transcoder": {
++      "version": "1.0.1",
++      "resolved": "https://registry.npmjs.org/level-transcoder/-/level-transcoder-1.0.1.tgz",
++      "integrity": "sha512-t7bFwFtsQeD8cl8NIoQ2iwxA0CL/9IFw7/9gAjOonH0PWTTiRfY7Hq+Ejbsxh86tXobDQ6IOiddjNYIfOBs06w==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "immediate": "~3.0.5"
++        "buffer": "^6.0.3",
++        "module-error": "^1.0.1"
++      },
++      "engines": {
++        "node": ">=12"
++      }
++    },
++    "node_modules/leven": {
++      "version": "3.1.0",
++      "resolved": "https://registry.npmjs.org/leven/-/leven-3.1.0.tgz",
++      "integrity": "sha512-qsda+H8jTaUaN/x5vzW2rzc+8Rw4TAQ/4KjB46IwK5VH+IlVeeeje/EoZRpiXvIqjFgK84QffqPztGI3VBLG1A==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
+       }
+     },
+     "node_modules/lines-and-columns": {
+@@ -7915,10 +6920,11 @@
+         "node": ">=8"
+       }
+     },
+-    "node_modules/lodash": {
+-      "version": "4.18.1",
+-      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.18.1.tgz",
+-      "integrity": "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==",
++    "node_modules/lock": {
++      "version": "1.1.0",
++      "resolved": "https://registry.npmjs.org/lock/-/lock-1.1.0.tgz",
++      "integrity": "sha512-NZQIJJL5Rb9lMJ0Yl1JoVr9GSdo4HTPsUEWsSFzB8dE8DSoiLCVavWZPi7Rnlv/o73u6I24S/XYc/NmG4l8EKA==",
++      "dev": true,
+       "license": "MIT"
+     },
+     "node_modules/lodash.includes": {
+@@ -7973,16 +6979,6 @@
+         "yallist": "^3.0.2"
+       }
+     },
+-    "node_modules/luxon": {
+-      "version": "3.7.2",
+-      "resolved": "https://registry.npmjs.org/luxon/-/luxon-3.7.2.tgz",
+-      "integrity": "sha512-vtEhXh/gNjI9Yg1u4jX/0YVPMvxzHuGgCm6tC5kZyb08yjGWGnqAjGJvcXbqQR2P3MyMEFnRbpcdFS6PBcLqew==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=12"
+-      }
+-    },
+     "node_modules/make-dir": {
+       "version": "4.0.0",
+       "resolved": "https://registry.npmjs.org/make-dir/-/make-dir-4.0.0.tgz",
+@@ -8019,7 +7015,32 @@
+       "dev": true,
+       "license": "BSD-3-Clause",
+       "dependencies": {
+-        "tmpl": "1.0.5"
++        "tmpl": "1.0.5"
++      }
++    },
++    "node_modules/maybe-combine-errors": {
++      "version": "1.0.0",
++      "resolved": "https://registry.npmjs.org/maybe-combine-errors/-/maybe-combine-errors-1.0.0.tgz",
++      "integrity": "sha512-eefp6IduNPT6fVdwPp+1NgD0PML1NU5P6j1Mj5nz1nidX8/sWY7119WL8vTAHgqfsY74TzW0w1XPgdYEKkGZ5A==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=10"
++      }
++    },
++    "node_modules/memory-level": {
++      "version": "3.1.0",
++      "resolved": "https://registry.npmjs.org/memory-level/-/memory-level-3.1.0.tgz",
++      "integrity": "sha512-mTqFVi5iReKcjue/pag0OY4VNU7dlagCyjjPwWGierpk1Bpl9WjOxgXIswymPW3Q9bj3Foay+Z16mPGnKzvTkQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "abstract-level": "^3.1.0",
++        "functional-red-black-tree": "^1.0.1",
++        "module-error": "^1.0.1"
++      },
++      "engines": {
++        "node": ">=18"
+       }
+     },
+     "node_modules/merge-stream": {
+@@ -8056,16 +7077,6 @@
+         "url": "https://github.com/sponsors/jonschlinkert"
+       }
+     },
+-    "node_modules/mime-db": {
+-      "version": "1.54.0",
+-      "resolved": "https://registry.npmjs.org/mime-db/-/mime-db-1.54.0.tgz",
+-      "integrity": "sha512-aU5EJuIN2WDemCcAp2vFBfp/m4EAhWJnUNSSw0ixs7/kXbd6Pg64EmwJkNdFhB8aWt1sH2CTXrLxo/iAGV3oPQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">= 0.6"
+-      }
+-    },
+     "node_modules/mimic-fn": {
+       "version": "2.1.0",
+       "resolved": "https://registry.npmjs.org/mimic-fn/-/mimic-fn-2.1.0.tgz",
+@@ -8092,6 +7103,16 @@
+         "url": "https://github.com/sponsors/isaacs"
+       }
+     },
++    "node_modules/minimist": {
++      "version": "1.2.8",
++      "resolved": "https://registry.npmjs.org/minimist/-/minimist-1.2.8.tgz",
++      "integrity": "sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==",
++      "dev": true,
++      "license": "MIT",
++      "funding": {
++        "url": "https://github.com/sponsors/ljharb"
++      }
++    },
+     "node_modules/minipass": {
+       "version": "7.1.3",
+       "resolved": "https://registry.npmjs.org/minipass/-/minipass-7.1.3.tgz",
+@@ -8111,12 +7132,29 @@
+         "obliterator": "^1.6.1"
+       }
+     },
++    "node_modules/module-error": {
++      "version": "1.0.2",
++      "resolved": "https://registry.npmjs.org/module-error/-/module-error-1.0.2.tgz",
++      "integrity": "sha512-0yuvsqSCv8LbaOKhnsQ/T5JhyFlCYLPXK3U2sgV10zoKQwzs/MyfuQUOZQ1V/6OCOJsK/TRgNVrPuPDqtdMFtA==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=10"
++      }
++    },
+     "node_modules/ms": {
+       "version": "2.1.3",
+       "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+       "integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+       "license": "MIT"
+     },
++    "node_modules/napi-macros": {
++      "version": "2.2.2",
++      "resolved": "https://registry.npmjs.org/napi-macros/-/napi-macros-2.2.2.tgz",
++      "integrity": "sha512-hmEVtAGYzVQpCKdbQea4skABsdXW4RUh5t5mJ2zzqowJS2OyXZTU1KhDVFhx+NlWZ4ap9mqR9TcDO3LTTttd+g==",
++      "dev": true,
++      "license": "MIT"
++    },
+     "node_modules/napi-postinstall": {
+       "version": "0.3.8",
+       "resolved": "https://registry.npmjs.org/napi-postinstall/-/napi-postinstall-0.3.8.tgz",
+@@ -8154,6 +7192,18 @@
+         "path-to-regexp": "^8.3.0"
+       }
+     },
++    "node_modules/node-gyp-build": {
++      "version": "4.8.4",
++      "resolved": "https://registry.npmjs.org/node-gyp-build/-/node-gyp-build-4.8.4.tgz",
++      "integrity": "sha512-LA4ZjwlnUblHVgq0oBF3Jl/6h/Nvs5fzBLwdEF4nuxnFdsfajde4WfxtJr3CaiH+F6ewcIB/q4jQ4UzPyid+CQ==",
++      "dev": true,
++      "license": "MIT",
++      "bin": {
++        "node-gyp-build": "bin.js",
++        "node-gyp-build-optional": "optional.js",
++        "node-gyp-build-test": "build-test.js"
++      }
++    },
+     "node_modules/node-int64": {
+       "version": "0.4.0",
+       "resolved": "https://registry.npmjs.org/node-int64/-/node-int64-0.4.0.tgz",
+@@ -8271,49 +7321,6 @@
+         "url": "https://github.com/sponsors/sindresorhus"
+       }
+     },
+-    "node_modules/p-memoize": {
+-      "version": "7.1.1",
+-      "resolved": "https://registry.npmjs.org/p-memoize/-/p-memoize-7.1.1.tgz",
+-      "integrity": "sha512-DZ/bONJILHkQ721hSr/E9wMz5Am/OTJ9P6LhLFo2Tu+jL8044tgc9LwHO8g4PiaYePnlVVRAJcKmgy8J9MVFrA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "mimic-fn": "^4.0.0",
+-        "type-fest": "^3.0.0"
+-      },
+-      "engines": {
+-        "node": ">=14.16"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sindresorhus/p-memoize?sponsor=1"
+-      }
+-    },
+-    "node_modules/p-memoize/node_modules/mimic-fn": {
+-      "version": "4.0.0",
+-      "resolved": "https://registry.npmjs.org/mimic-fn/-/mimic-fn-4.0.0.tgz",
+-      "integrity": "sha512-vqiC06CuhBTUdZH+RYl8sFrL096vA45Ok5ISO6sE/Mr1jRbGH4Csnhi8f3wKVl7x8mO4Au7Ir9D3Oyv1VYMFJw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=12"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/p-memoize/node_modules/type-fest": {
+-      "version": "3.13.1",
+-      "resolved": "https://registry.npmjs.org/type-fest/-/type-fest-3.13.1.tgz",
+-      "integrity": "sha512-tLq3bSNx+xSpwvAJnzrK0Ep5CLNWjvFTOp71URMaAEWBfRb9nnJiBoUe0tF8bI4ZFO3omgBR6NvnbzVUT3Ly4g==",
+-      "dev": true,
+-      "license": "(MIT OR CC0-1.0)",
+-      "engines": {
+-        "node": ">=14.16"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+     "node_modules/p-try": {
+       "version": "2.2.0",
+       "resolved": "https://registry.npmjs.org/p-try/-/p-try-2.2.0.tgz",
+@@ -8331,13 +7338,6 @@
+       "dev": true,
+       "license": "BlueOak-1.0.0"
+     },
+-    "node_modules/pako": {
+-      "version": "1.0.11",
+-      "resolved": "https://registry.npmjs.org/pako/-/pako-1.0.11.tgz",
+-      "integrity": "sha512-4hLB8Py4zZce5s4yd9XzopqwVv/yGNhV1Bl8NTmCq1763HeK2+EwVTv+leGeL13Dnh2wfbqowVPXCIO0z4taYw==",
+-      "dev": true,
+-      "license": "(MIT AND Zlib)"
+-    },
+     "node_modules/parse-json": {
+       "version": "5.2.0",
+       "resolved": "https://registry.npmjs.org/parse-json/-/parse-json-5.2.0.tgz",
+@@ -8494,13 +7494,6 @@
+         "url": "https://github.com/chalk/ansi-styles?sponsor=1"
+       }
+     },
+-    "node_modules/process-nextick-args": {
+-      "version": "2.0.1",
+-      "resolved": "https://registry.npmjs.org/process-nextick-args/-/process-nextick-args-2.0.1.tgz",
+-      "integrity": "sha512-3ouUOpQhtgrbOa17J7+uxOTpITYWaGP7/AhoR3+A+/1e9skrzelGi/dXzEYyvbxubEF6Wn2ypscTKiKJFFn1ag==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+     "node_modules/pure-rand": {
+       "version": "7.0.1",
+       "resolved": "https://registry.npmjs.org/pure-rand/-/pure-rand-7.0.1.tgz",
+@@ -8525,29 +7518,6 @@
+       "dev": true,
+       "license": "MIT"
+     },
+-    "node_modules/readable-stream": {
+-      "version": "2.3.8",
+-      "resolved": "https://registry.npmjs.org/readable-stream/-/readable-stream-2.3.8.tgz",
+-      "integrity": "sha512-8p0AUk4XODgIewSi0l8Epjs+EVnWiK7NoDIEGU0HhE7+ZyY8D1IMY7odu5lRrFXGg71L15KG8QrPmum45RTtdA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "core-util-is": "~1.0.0",
+-        "inherits": "~2.0.3",
+-        "isarray": "~1.0.0",
+-        "process-nextick-args": "~2.0.0",
+-        "safe-buffer": "~5.1.1",
+-        "string_decoder": "~1.1.1",
+-        "util-deprecate": "~1.0.1"
+-      }
+-    },
+-    "node_modules/readable-stream/node_modules/safe-buffer": {
+-      "version": "5.1.2",
+-      "resolved": "https://registry.npmjs.org/safe-buffer/-/safe-buffer-5.1.2.tgz",
+-      "integrity": "sha512-Gd2UZBJDkXlY7GbJxfsE8/nvKkUEU1G38c1siN6QP6a9PT9MmHB8GnpscSmMJSoF8LOIrt8ud/wPtojys4G6+g==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+     "node_modules/require-directory": {
+       "version": "2.1.1",
+       "resolved": "https://registry.npmjs.org/require-directory/-/require-directory-2.1.1.tgz",
+@@ -8611,212 +7581,6 @@
+         "semver": "bin/semver.js"
+       }
+     },
+-    "node_modules/serverless": {
+-      "version": "4.50.0",
+-      "resolved": "https://registry.npmjs.org/serverless/-/serverless-4.50.0.tgz",
+-      "integrity": "sha512-alDNhVOvIaEmIV4Ec7ZI4bqm5GZdw206dLKEbgvW1QjnhwbjzHJm1TUsu/hs3ckPbnVvIpklZudEf7aSj2hceA==",
+-      "dev": true,
+-      "hasInstallScript": true,
+-      "peer": true,
+-      "dependencies": {
+-        "undici": "6.29.2"
+-      },
+-      "bin": {
+-        "serverless": "run.js",
+-        "sls": "run.js"
+-      },
+-      "engines": {
+-        "node": ">=18.17.0"
+-      }
+-    },
+-    "node_modules/serverless-offline": {
+-      "version": "14.9.3",
+-      "resolved": "https://registry.npmjs.org/serverless-offline/-/serverless-offline-14.9.3.tgz",
+-      "integrity": "sha512-crjj1PrF1qDbzDX+4FEo//wgznahbXvEHP4JO/gc32XYKEo9BYKSCseCPVSPTWNuGxeUpD2cqyqnXmQ48hk7sw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@aws-sdk/client-lambda": "^3.1152.0",
+-        "@hapi/boom": "^10.0.1",
+-        "@hapi/h2o2": "^10.0.4",
+-        "@hapi/hapi": "^21.4.13",
+-        "array-unflat-js": "^0.1.3",
+-        "boxen": "^7.1.1",
+-        "chalk": "^5.6.2",
+-        "croner": "^11.0.1",
+-        "desm": "^1.3.1",
+-        "execa": "^8.0.1",
+-        "is-wsl": "^3.1.1",
+-        "java-invoke-local": "0.0.6",
+-        "jose": "^5.10.0",
+-        "js-string-escape": "^1.0.1",
+-        "jsonpath-plus": "^11.0.1",
+-        "jsonschema": "^1.5.0",
+-        "jszip": "^3.10.2",
+-        "luxon": "^3.7.2",
+-        "p-memoize": "^7.1.1",
+-        "tsx": "4.23.14",
+-        "velocityjs": "^2.1.7",
+-        "ws": "^8.22.0"
+-      },
+-      "engines": {
+-        "node": ">=22.0.0"
+-      },
+-      "peerDependencies": {
+-        "serverless": "^4.0.0"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/chalk": {
+-      "version": "5.6.2",
+-      "resolved": "https://registry.npmjs.org/chalk/-/chalk-5.6.2.tgz",
+-      "integrity": "sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": "^12.17.0 || ^14.13 || >=16.0.0"
+-      },
+-      "funding": {
+-        "url": "https://github.com/chalk/chalk?sponsor=1"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/execa": {
+-      "version": "8.0.1",
+-      "resolved": "https://registry.npmjs.org/execa/-/execa-8.0.1.tgz",
+-      "integrity": "sha512-VyhnebXciFV2DESc+p6B+y0LjSm0krU4OgJN44qFAhBY0TJ+1V61tYD2+wHusZ6F9n5K+vl8k0sTy7PEfV4qpg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "cross-spawn": "^7.0.3",
+-        "get-stream": "^8.0.1",
+-        "human-signals": "^5.0.0",
+-        "is-stream": "^3.0.0",
+-        "merge-stream": "^2.0.0",
+-        "npm-run-path": "^5.1.0",
+-        "onetime": "^6.0.0",
+-        "signal-exit": "^4.1.0",
+-        "strip-final-newline": "^3.0.0"
+-      },
+-      "engines": {
+-        "node": ">=16.17"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sindresorhus/execa?sponsor=1"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/get-stream": {
+-      "version": "8.0.1",
+-      "resolved": "https://registry.npmjs.org/get-stream/-/get-stream-8.0.1.tgz",
+-      "integrity": "sha512-VaUJspBffn/LMCJVoMvSAdmscJyS1auj5Zulnn5UoYcY531UWmdwhRWkcGKnGU93m5HSXP9LP2usOryrBtQowA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=16"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/human-signals": {
+-      "version": "5.0.0",
+-      "resolved": "https://registry.npmjs.org/human-signals/-/human-signals-5.0.0.tgz",
+-      "integrity": "sha512-AXcZb6vzzrFAUE61HnN4mpLqd/cSIwNQjtNWR0euPm6y0iqx3G4gOXaIDdtdDwZmhwe82LA6+zinmW4UBWVePQ==",
+-      "dev": true,
+-      "license": "Apache-2.0",
+-      "engines": {
+-        "node": ">=16.17.0"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/is-stream": {
+-      "version": "3.0.0",
+-      "resolved": "https://registry.npmjs.org/is-stream/-/is-stream-3.0.0.tgz",
+-      "integrity": "sha512-LnQR4bZ9IADDRSkvpqMGvt/tEJWclzklNgSw48V5EAaAeDd6qGvN8ei6k5p0tvxSR171VmGyHuTiAOfxAbr8kA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": "^12.20.0 || ^14.13.1 || >=16.0.0"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/mimic-fn": {
+-      "version": "4.0.0",
+-      "resolved": "https://registry.npmjs.org/mimic-fn/-/mimic-fn-4.0.0.tgz",
+-      "integrity": "sha512-vqiC06CuhBTUdZH+RYl8sFrL096vA45Ok5ISO6sE/Mr1jRbGH4Csnhi8f3wKVl7x8mO4Au7Ir9D3Oyv1VYMFJw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=12"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/npm-run-path": {
+-      "version": "5.3.0",
+-      "resolved": "https://registry.npmjs.org/npm-run-path/-/npm-run-path-5.3.0.tgz",
+-      "integrity": "sha512-ppwTtiJZq0O/ai0z7yfudtBpWIoxM8yE6nHi1X47eFR2EWORqfbu6CnPlNsjeN683eT0qG6H/Pyf9fCcvjnnnQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "path-key": "^4.0.0"
+-      },
+-      "engines": {
+-        "node": "^12.20.0 || ^14.13.1 || >=16.0.0"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/onetime": {
+-      "version": "6.0.0",
+-      "resolved": "https://registry.npmjs.org/onetime/-/onetime-6.0.0.tgz",
+-      "integrity": "sha512-1FlR+gjXK7X+AsAHso35MnyN5KqGwJRi/31ft6x0M194ht7S+rWAvd7PHss9xSKMzE0asv1pyIHaJYq+BbacAQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "mimic-fn": "^4.0.0"
+-      },
+-      "engines": {
+-        "node": ">=12"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/path-key": {
+-      "version": "4.0.0",
+-      "resolved": "https://registry.npmjs.org/path-key/-/path-key-4.0.0.tgz",
+-      "integrity": "sha512-haREypq7xkM7ErfgIyA0z+Bj4AGKlMSdlQE2jvJo6huWD1EdkKYV+G/T4nq0YEF2vgTT8kqMFKo1uHn950r4SQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=12"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/serverless-offline/node_modules/strip-final-newline": {
+-      "version": "3.0.0",
+-      "resolved": "https://registry.npmjs.org/strip-final-newline/-/strip-final-newline-3.0.0.tgz",
+-      "integrity": "sha512-dOESqjYr96iWYylGObzd39EuNTa5VJxyvVAEm5Jnh7KGo75V43Hk1odPQkNDyXNmUR6k+gEiDVXnjB8HJ3crXw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=12"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+-    "node_modules/setimmediate": {
+-      "version": "1.0.5",
+-      "resolved": "https://registry.npmjs.org/setimmediate/-/setimmediate-1.0.5.tgz",
+-      "integrity": "sha512-MATJdZp8sLqDl/68LfQmbP8zKPLQNV6BIZoIgrscFDQ+RsvK/BxeDQOgyxKKoh0y/8h3BqVFnCqQ/gd+reiIXA==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+     "node_modules/shebang-command": {
+       "version": "2.0.0",
+       "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
+@@ -8933,23 +7697,6 @@
+         "node": ">=10"
+       }
+     },
+-    "node_modules/string_decoder": {
+-      "version": "1.1.1",
+-      "resolved": "https://registry.npmjs.org/string_decoder/-/string_decoder-1.1.1.tgz",
+-      "integrity": "sha512-n/ShnvDi6FHbbVfviro+WojiFzv+s8MPMHBczVePfUpDJLwoLT0ht1l4YwBCbi8pJAveEEdnkHyPyTP/mzRfwg==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "safe-buffer": "~5.1.0"
+-      }
+-    },
+-    "node_modules/string_decoder/node_modules/safe-buffer": {
+-      "version": "5.1.2",
+-      "resolved": "https://registry.npmjs.org/safe-buffer/-/safe-buffer-5.1.2.tgz",
+-      "integrity": "sha512-Gd2UZBJDkXlY7GbJxfsE8/nvKkUEU1G38c1siN6QP6a9PT9MmHB8GnpscSmMJSoF8LOIrt8ud/wPtojys4G6+g==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+     "node_modules/string-length": {
+       "version": "4.0.2",
+       "resolved": "https://registry.npmjs.org/string-length/-/string-length-4.0.2.tgz",
+@@ -9220,25 +7967,6 @@
+       "integrity": "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==",
+       "license": "0BSD"
+     },
+-    "node_modules/tsx": {
+-      "version": "4.23.14",
+-      "resolved": "https://registry.npmjs.org/tsx/-/tsx-4.23.14.tgz",
+-      "integrity": "sha512-yFwMnbAsUFz/T3kR8P2ENc/DDUaYd9tKg4oVYo0lhkX0LlK4UuqYAO6mpQ2y6lmcyip1uPJ34C2kPACopDwG4w==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "esbuild": "~0.28.0"
+-      },
+-      "bin": {
+-        "tsx": "dist/cli.mjs"
+-      },
+-      "engines": {
+-        "node": ">=18.0.0"
+-      },
+-      "optionalDependencies": {
+-        "fsevents": "~2.3.3"
+-      }
+-    },
+     "node_modules/type-detect": {
+       "version": "4.0.8",
+       "resolved": "https://registry.npmjs.org/type-detect/-/type-detect-4.0.8.tgz",
+@@ -9262,17 +7990,6 @@
+         "url": "https://github.com/sponsors/sindresorhus"
+       }
+     },
+-    "node_modules/undici": {
+-      "version": "6.29.2",
+-      "resolved": "https://registry.npmjs.org/undici/-/undici-6.29.2.tgz",
+-      "integrity": "sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w==",
+-      "dev": true,
+-      "license": "MIT",
+-      "peer": true,
+-      "engines": {
+-        "node": ">=18.17"
+-      }
+-    },
+     "node_modules/undici-types": {
+       "version": "8.9.0",
+       "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
+@@ -9347,13 +8064,6 @@
+         "browserslist": ">= 4.21.0"
+       }
+     },
+-    "node_modules/util-deprecate": {
+-      "version": "1.0.2",
+-      "resolved": "https://registry.npmjs.org/util-deprecate/-/util-deprecate-1.0.2.tgz",
+-      "integrity": "sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+     "node_modules/v8-to-istanbul": {
+       "version": "9.3.0",
+       "resolved": "https://registry.npmjs.org/v8-to-istanbul/-/v8-to-istanbul-9.3.0.tgz",
+@@ -9369,19 +8079,6 @@
+         "node": ">=10.12.0"
+       }
+     },
+-    "node_modules/velocityjs": {
+-      "version": "2.1.7",
+-      "resolved": "https://registry.npmjs.org/velocityjs/-/velocityjs-2.1.7.tgz",
+-      "integrity": "sha512-IGvvHWzM2VJbel+RIlZv3lnNCiasoOtBvLeK3gaWfXm3ynbWpth7blyNLvDuj+sMR/NiTA4jmNzYJqQ8dT1EqA==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "debug": "^4.3.4"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0"
+-      }
+-    },
+     "node_modules/walker": {
+       "version": "1.0.8",
+       "resolved": "https://registry.npmjs.org/walker/-/walker-1.0.8.tgz",
+@@ -9408,22 +8105,6 @@
+         "node": ">= 8"
+       }
+     },
+-    "node_modules/widest-line": {
+-      "version": "4.0.1",
+-      "resolved": "https://registry.npmjs.org/widest-line/-/widest-line-4.0.1.tgz",
+-      "integrity": "sha512-o0cyEG0e8GPzT4iGHphIOh0cJOV8fivsXxddQasHPHfoZf1ZexrfeA21w2NaEN1RHE+fXlfISmOE8R9N3u3Qig==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "string-width": "^5.0.1"
+-      },
+-      "engines": {
+-        "node": ">=12"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/sindresorhus"
+-      }
+-    },
+     "node_modules/wrap-ansi": {
+       "version": "8.1.0",
+       "resolved": "https://registry.npmjs.org/wrap-ansi/-/wrap-ansi-8.1.0.tgz",
+@@ -9546,28 +8227,6 @@
+         "node": "^14.17.0 || ^16.13.0 || >=18.0.0"
+       }
+     },
+-    "node_modules/ws": {
+-      "version": "8.23.4",
+-      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
+-      "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=10.0.0"
+-      },
+-      "peerDependencies": {
+-        "bufferutil": "^4.0.1",
+-        "utf-8-validate": ">=5.0.2"
+-      },
+-      "peerDependenciesMeta": {
+-        "bufferutil": {
+-          "optional": true
+-        },
+-        "utf-8-validate": {
+-          "optional": true
+-        }
+-      }
+-    },
+     "node_modules/y18n": {
+       "version": "5.0.8",
+       "resolved": "https://registry.npmjs.org/y18n/-/y18n-5.0.8.tgz",
+diff --git a/package.json b/package.json
+index 349f818..7ed99f7 100644
+--- a/package.json
++++ b/package.json
+@@ -4,6 +4,7 @@
+   "description": "Serverless URL shortener with analytics",
+   "main": "handler.js",
+   "scripts": {
++    "start": "node local/server.js",
+     "test": "jest"
+   },
+   "keywords": [],
+@@ -14,14 +15,15 @@
+     "@aws-sdk/client-sqs": "^3.1200.0",
+     "@aws-sdk/lib-dynamodb": "^3.1200.0",
+     "bcryptjs": "^3.0.3",
+-    "dotenv": "^18.0.10",
+-    "jsonwebtoken": "^9.0.3",
+-    "lodash": "^4.18.1"
++    "jsonwebtoken": "^9.0.3"
+   },
+   "devDependencies": {
+     "aws-sdk-client-mock": "^4.1.0",
+     "aws-sdk-client-mock-jest": "^4.1.0",
+-    "jest": "^30.2.0",
+-    "serverless-offline": "^14.9.3"
++    "dynalite": "^4.0.0",
++    "jest": "^30.2.0"
++  },
++  "engines": {
++    "node": ">=22"
+   }
+-}
++}
+\ No newline at end of file
+diff --git a/rollup.js b/rollup.js
+index 9922996..95e34bf 100644
+--- a/rollup.js
++++ b/rollup.js
+@@ -1,36 +1,25 @@
+ "use strict";
+ 
+-const { docClient } = require("./db");
+ const { ScanCommand, PutCommand } = require("@aws-sdk/lib-dynamodb");
++const { docClient, TABLES } = require("./db");
+ 
+-const LINKS_TABLE = process.env.LINKS_TABLE || "links";
+-const ROLLUPS_TABLE = process.env.ROLLUPS_TABLE || "rollups";
+-
+-// Triggered by EventBridge daily cron
+-// Scans all links and writes a daily summary record
++// Triggered daily by EventBridge: scans all links and writes a summary
+ module.exports.handler = async () => {
+-  try {
+-    const date = new Date().toISOString().split("T")[0]; // YYYY-MM-DD
+-
+-    const { Items: allLinks } = await docClient.send(
+-      new ScanCommand({ TableName: LINKS_TABLE })
+-    );
+-
+-    const totalLinks = allLinks.length;
+-    const totalClicks = allLinks.reduce((sum, l) => sum + (l.clicks || 0), 0);
+-    const topLinks = [...allLinks]
++  const { Items: allLinks } = await docClient.send(new ScanCommand({ TableName: TABLES.links }));
++
++  const createdAt = new Date().toISOString();
++  const summary = {
++    date: createdAt.split("T")[0],
++    totalLinks: allLinks.length,
++    totalClicks: allLinks.reduce((sum, link) => sum + (link.clicks || 0), 0),
++    topLinks: [...allLinks]
+       .sort((a, b) => (b.clicks || 0) - (a.clicks || 0))
+       .slice(0, 10)
+-      .map(({ code, url, clicks }) => ({ code, url, clicks }));
+-
+-    const summary = { date, totalLinks, totalClicks, topLinks, createdAt: new Date().toISOString() };
+-
+-    await docClient.send(new PutCommand({ TableName: ROLLUPS_TABLE, Item: summary }));
+-
+-    console.log(`Daily rollup for ${date}: ${totalLinks} links, ${totalClicks} total clicks`);
+-    return summary;
+-  } catch (e) {
+-    console.error("rollup error:", e);
+-    throw e;
+-  }
+-};
+\ No newline at end of file
++      .map(({ code, url, clicks }) => ({ code, url, clicks })),
++    createdAt,
++  };
++
++  await docClient.send(new PutCommand({ TableName: TABLES.rollups, Item: summary }));
++  console.log(`Rollup ${summary.date}: ${summary.totalLinks} links, ${summary.totalClicks} clicks`);
++  return summary;
++};
+diff --git a/run.sh b/run.sh
+new file mode 100755
+index 0000000..4b92c23
+--- /dev/null
++++ b/run.sh
+@@ -0,0 +1,4 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")"
++exec node local/server.js
+diff --git a/scripts/setup-local-db.js b/scripts/setup-local-db.js
+deleted file mode 100644
+index 23d227e..0000000
+--- a/scripts/setup-local-db.js
++++ /dev/null
+@@ -1,101 +0,0 @@
+-#!/usr/bin/env node
+-
+-"use strict";
+-
+-const {
+-  DynamoDBClient,
+-  CreateTableCommand,
+-  DescribeTableCommand,
+-} = require("@aws-sdk/client-dynamodb");
+-
+-const ENDPOINT = "http://localhost:8000";
+-const STAGE = process.argv[2] || "dev";
+-const SERVICE = "url-shortener";
+-
+-const client = new DynamoDBClient({
+-  region: "local",
+-  endpoint: ENDPOINT,
+-  credentials: { accessKeyId: "local", secretAccessKey: "local" },
+-});
+-
+-const tableExists = async (name) => {
+-  try {
+-    await client.send(new DescribeTableCommand({ TableName: name }));
+-    return true;
+-  } catch {
+-    return false;
+-  }
+-};
+-
+-const createTable = async (name, params) => {
+-  if (await tableExists(name)) {
+-    console.log(`  ✓ ${name} (already exists)`);
+-    return;
+-  }
+-  await client.send(new CreateTableCommand({ TableName: name, ...params }));
+-  console.log(`  ✓ ${name} (created)`);
+-};
+-
+-const run = async () => {
+-  console.log(`🚀 Setting up local DynamoDB tables for stage: ${STAGE}`);
+-  console.log(`   Endpoint: ${ENDPOINT}\n`);
+-
+-  try {
+-    await client.send(new DescribeTableCommand({ TableName: "ping" }));
+-  } catch (e) {
+-    if (e.name === "ResourceNotFoundException") {
+-      // DynamoDB Local is running — this is expected
+-    } else {
+-      console.error("❌ DynamoDB Local is not running.");
+-      console.error("   Start it with: docker run -d -p 8000:8000 amazon/dynamodb-local");
+-      process.exit(1);
+-    }
+-  }
+-
+-  await createTable(`${SERVICE}-users-${STAGE}`, {
+-    AttributeDefinitions: [{ AttributeName: "username", AttributeType: "S" }],
+-    KeySchema: [{ AttributeName: "username", KeyType: "HASH" }],
+-    BillingMode: "PAY_PER_REQUEST",
+-  });
+-
+-  await createTable(`${SERVICE}-links-${STAGE}`, {
+-    AttributeDefinitions: [
+-      { AttributeName: "code", AttributeType: "S" },
+-      { AttributeName: "username", AttributeType: "S" },
+-    ],
+-    KeySchema: [{ AttributeName: "code", KeyType: "HASH" }],
+-    BillingMode: "PAY_PER_REQUEST",
+-    GlobalSecondaryIndexes: [
+-      {
+-        IndexName: "username-index",
+-        KeySchema: [{ AttributeName: "username", KeyType: "HASH" }],
+-        Projection: { ProjectionType: "ALL" },
+-      },
+-    ],
+-  });
+-
+-  await createTable(`${SERVICE}-clicks-${STAGE}`, {
+-    AttributeDefinitions: [
+-      { AttributeName: "code", AttributeType: "S" },
+-      { AttributeName: "timestamp", AttributeType: "S" },
+-    ],
+-    KeySchema: [
+-      { AttributeName: "code", KeyType: "HASH" },
+-      { AttributeName: "timestamp", KeyType: "RANGE" },
+-    ],
+-    BillingMode: "PAY_PER_REQUEST",
+-  });
+-
+-  await createTable(`${SERVICE}-rollups-${STAGE}`, {
+-    AttributeDefinitions: [{ AttributeName: "date", AttributeType: "S" }],
+-    KeySchema: [{ AttributeName: "date", KeyType: "HASH" }],
+-    BillingMode: "PAY_PER_REQUEST",
+-  });
+-
+-  console.log("\n✅ All tables ready. You can now run: sls offline start");
+-};
+-
+-run().catch((e) => {
+-  console.error("❌ Setup failed:", e.message);
+-  process.exit(1);
+-});
+\ No newline at end of file
+diff --git a/serverless.yml b/serverless.yml
+index e14264f..c6b31fb 100644
+--- a/serverless.yml
++++ b/serverless.yml
+@@ -4,10 +4,9 @@ frameworkVersion: "4"
+ 
+ provider:
+   name: aws
+-  runtime: nodejs20.x
++  runtime: nodejs22.x
+   region: us-east-1
+   environment:
+-    IS_OFFLINE: ${env:IS_OFFLINE, "false"}
+     USERS_TABLE: ${self:service}-users-${sls:stage}
+     LINKS_TABLE: ${self:service}-links-${sls:stage}
+     CLICKS_TABLE: ${self:service}-clicks-${sls:stage}
+@@ -35,9 +34,6 @@ provider:
+         - Effect: Allow
+           Action:
+             - sqs:SendMessage
+-          Resource: !GetAtt ClicksQueue.Arn
+-        - Effect: Allow
+-          Action:
+             - sqs:ReceiveMessage
+             - sqs:DeleteMessage
+             - sqs:GetQueueAttributes
+@@ -51,72 +47,44 @@ functions:
+   register:
+     handler: handler.register
+     events:
+-      - http:
+-          path: auth/register
+-          method: post
+-          cors: true
++      - http: { path: auth/register, method: post, cors: true }
+ 
+   login:
+     handler: handler.login
+     events:
+-      - http:
+-          path: auth/login
+-          method: post
+-          cors: true
++      - http: { path: auth/login, method: post, cors: true }
+ 
+   # Links CRUD (protected)
+   createLink:
+     handler: handler.createLink
+     events:
+-      - http:
+-          path: links
+-          method: post
+-          cors: true
+-          authorizer: authorize
++      - http: { path: links, method: post, cors: true, authorizer: authorize }
+ 
+   getLinks:
+     handler: handler.getLinks
+     events:
+-      - http:
+-          path: links
+-          method: get
+-          cors: true
+-          authorizer: authorize
++      - http: { path: links, method: get, cors: true, authorizer: authorize }
+ 
+   getLink:
+     handler: handler.getLink
+     events:
+-      - http:
+-          path: links/{id}
+-          method: get
+-          cors: true
+-          authorizer: authorize
++      - http: { path: "links/{id}", method: get, cors: true, authorizer: authorize }
+ 
+   updateLink:
+     handler: handler.updateLink
+     events:
+-      - http:
+-          path: links/{id}
+-          method: put
+-          cors: true
+-          authorizer: authorize
++      - http: { path: "links/{id}", method: put, cors: true, authorizer: authorize }
+ 
+   deleteLink:
+     handler: handler.deleteLink
+     events:
+-      - http:
+-          path: links/{id}
+-          method: delete
+-          cors: true
+-          authorizer: authorize
++      - http: { path: "links/{id}", method: delete, cors: true, authorizer: authorize }
+ 
+   # Public redirect
+   redirect:
+     handler: handler.redirect
+     events:
+-      - http:
+-          path: /{code}
+-          method: get
++      - http: { path: "/{code}", method: get }
+ 
+   # SQS-triggered analytics processor
+   analytics:
+@@ -216,5 +184,8 @@ resources:
+         QueueName: ${self:service}-clicks-dlq-${sls:stage}
+         MessageRetentionPeriod: 1209600  # 14 days
+ 
+-plugins:
+-  - serverless-offline
+\ No newline at end of file
++package:
++  patterns:
++    - "!local/**"
++    - "!tests/**"
++    - "!.data/**"
+diff --git a/service/links_service.js b/service/links_service.js
+index 1fab3af..7577bd4 100644
+--- a/service/links_service.js
++++ b/service/links_service.js
+@@ -1,136 +1,92 @@
+ "use strict";
+ 
+ const { randomBytes } = require("crypto");
+-const links = require("../model/links");
+ const { SQSClient, SendMessageCommand } = require("@aws-sdk/client-sqs");
++const links = require("../model/links");
++const { json, error, handle } = require("../lib/http");
+ 
+ const sqs = new SQSClient({ region: process.env.AWS_REGION || "us-east-1" });
+ const QUEUE_URL = process.env.CLICKS_QUEUE_URL;
+-const nanoid = (size = 7) => randomBytes(size).toString("base64url").slice(0, size);
++
++const randomCode = () => randomBytes(6).toString("base64url").slice(0, 7);
+ 
+ const isValidUrl = (str) => {
+   try {
+-    const url = new URL(str);
+-    return url.protocol === "http:" || url.protocol === "https:";
++    return ["http:", "https:"].includes(new URL(str).protocol);
+   } catch {
+     return false;
+   }
+ };
+ 
+-const ok = (statusCode, body) => ({
+-  statusCode,
+-  headers: { "Content-Type": "application/json" },
+-  body: JSON.stringify(body),
+-});
++// Returns an error response for a bad URL, or nothing if it is fine.
++const checkUrl = (url) => {
++  if (!url) return error(400, "url is required");
++  if (!isValidUrl(url)) return error(400, "url must be a valid http/https URL");
++};
+ 
+-const err = (statusCode, message) => ({
+-  statusCode,
+-  headers: { "Content-Type": "application/json" },
+-  body: JSON.stringify({ error: message }),
+-});
++const usernameOf = (event) => event.requestContext?.authorizer?.username;
++const notFound = [404, "Link not found"];
+ 
+-module.exports.create = async (event) => {
+-  try {
++module.exports.create = handle(
++  "Could not create link",
++  async (event) => {
+     const { url, customCode } = JSON.parse(event.body);
+-    const username = event.requestContext?.authorizer?.username;
+-
+-    if (!url) return err(400, "url is required");
+-    if (!isValidUrl(url)) return err(400, "url must be a valid http/https URL");
+-
+-    const code = customCode || nanoid(7);
+-    const link = await links.create({ code, url, username });
+-    return ok(201, link);
+-  } catch (e) {
+-    if (e.name === "ConditionalCheckFailedException")
+-      return err(409, "That short code is already taken");
+-    console.error("create error:", e);
+-    return err(500, "Could not create link");
+-  }
+-};
+-
+-module.exports.getOne = async (event) => {
+-  try {
+-    const { id } = event.pathParameters;
+-    const link = await links.findByCode(id);
+-    if (!link) return err(404, "Link not found");
+-    return ok(200, link);
+-  } catch (e) {
+-    console.error("getOne error:", e);
+-    return err(500, "Could not fetch link");
+-  }
+-};
++    const invalid = checkUrl(url);
++    if (invalid) return invalid;
++
++    const code = customCode || randomCode();
++    return json(201, await links.create({ code, url, username: usernameOf(event) }));
++  },
++  [409, "That short code is already taken"]
++);
++
++module.exports.getOne = handle("Could not fetch link", async (event) => {
++  const link = await links.findByCode(event.pathParameters.id);
++  return link ? json(200, link) : error(...notFound);
++});
+ 
+-module.exports.getAll = async (event) => {
+-  try {
+-    const username = event.requestContext?.authorizer?.username;
+-    const items = await links.findByUser(username);
+-    return ok(200, items);
+-  } catch (e) {
+-    console.error("getAll error:", e);
+-    return err(500, "Could not fetch links");
+-  }
+-};
++module.exports.getAll = handle("Could not fetch links", async (event) =>
++  json(200, await links.findByUser(usernameOf(event)))
++);
+ 
+-module.exports.update = async (event) => {
+-  try {
+-    const { id } = event.pathParameters;
++module.exports.update = handle(
++  "Could not update link",
++  async (event) => {
+     const { url } = JSON.parse(event.body);
+-
+-    if (!url) return err(400, "url is required");
+-    if (!isValidUrl(url)) return err(400, "url must be a valid http/https URL");
+-
+-    const updated = await links.update(id, { url });
+-    return ok(200, updated);
+-  } catch (e) {
+-    if (e.name === "ConditionalCheckFailedException")
+-      return err(404, "Link not found");
+-    console.error("update error:", e);
+-    return err(500, "Could not update link");
+-  }
+-};
+-
+-module.exports.remove = async (event) => {
+-  try {
++    return checkUrl(url) || json(200, await links.update(event.pathParameters.id, { url }));
++  },
++  notFound
++);
++
++module.exports.remove = handle(
++  "Could not delete link",
++  async (event) => {
+     const { id } = event.pathParameters;
+     await links.remove(id);
+-    return ok(200, { message: `Link ${id} deleted` });
+-  } catch (e) {
+-    if (e.name === "ConditionalCheckFailedException")
+-      return err(404, "Link not found");
+-    console.error("remove error:", e);
+-    return err(500, "Could not delete link");
++    return json(200, { message: `Link ${id} deleted` });
++  },
++  notFound
++);
++
++// Public redirect: queues a click event, returns 301
++module.exports.redirect = handle("Could not redirect", async (event) => {
++  const { code } = event.pathParameters;
++  const link = await links.findByCode(code);
++  if (!link) return error(...notFound);
++
++  if (QUEUE_URL) {
++    await sqs.send(
++      new SendMessageCommand({
++        QueueUrl: QUEUE_URL,
++        MessageBody: JSON.stringify({
++          code,
++          ip: event.requestContext?.identity?.sourceIp,
++          userAgent: event.headers?.["User-Agent"],
++          referer: event.headers?.["Referer"] || "direct",
++        }),
++      })
++    );
+   }
+-};
+-
+-// Public redirect — fires SQS event, returns 301
+-module.exports.redirect = async (event) => {
+-  try {
+-    const { code } = event.pathParameters;
+-    const link = await links.findByCode(code);
+-    if (!link) return { statusCode: 404, body: "Not found" };
+-
+-    // Fire-and-forget click event to SQS
+-    if (QUEUE_URL) {
+-      await sqs.send(
+-        new SendMessageCommand({
+-          QueueUrl: QUEUE_URL,
+-          MessageBody: JSON.stringify({
+-            code,
+-            ip: event.requestContext?.identity?.sourceIp,
+-            userAgent: event.headers?.["User-Agent"],
+-            referer: event.headers?.["Referer"] || "direct",
+-          }),
+-        })
+-      );
+-    }
+ 
+-    return {
+-      statusCode: 301,
+-      headers: { Location: link.url },
+-      body: "",
+-    };
+-  } catch (e) {
+-    console.error("redirect error:", e);
+-    return { statusCode: 500, body: "Could not redirect" };
+-  }
+-};
+\ No newline at end of file
++  return { statusCode: 301, headers: { Location: link.url }, body: "" };
++});
+diff --git a/setup.sh b/setup.sh
+new file mode 100755
+index 0000000..a06acab
+--- /dev/null
++++ b/setup.sh
+@@ -0,0 +1,17 @@
++#!/usr/bin/env bash
++# One-time setup: checks Node, installs dependencies, creates .env
++set -euo pipefail
++cd "$(dirname "$0")"
++
++node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' 2>/dev/null \
++  || { echo "Node.js 22 or newer is required"; exit 1; }
++
++npm ci
++
++if [ ! -f .env ]; then
++  secret=$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')
++  printf 'JSECRET=%s\nJWT_EXPIRATION_TIME=8h\n' "$secret" > .env
++  echo "Created .env with a random JSECRET"
++fi
++
++echo "Done. Start the app with ./run.sh"

@@ -4,10 +4,9 @@ frameworkVersion: "4"
 
 provider:
   name: aws
-  runtime: nodejs20.x
+  runtime: nodejs22.x
   region: us-east-1
   environment:
-    IS_OFFLINE: ${env:IS_OFFLINE, "false"}
     USERS_TABLE: ${self:service}-users-${sls:stage}
     LINKS_TABLE: ${self:service}-links-${sls:stage}
     CLICKS_TABLE: ${self:service}-clicks-${sls:stage}
@@ -35,9 +34,6 @@ provider:
         - Effect: Allow
           Action:
             - sqs:SendMessage
-          Resource: !GetAtt ClicksQueue.Arn
-        - Effect: Allow
-          Action:
             - sqs:ReceiveMessage
             - sqs:DeleteMessage
             - sqs:GetQueueAttributes
@@ -51,72 +47,44 @@ functions:
   register:
     handler: handler.register
     events:
-      - http:
-          path: auth/register
-          method: post
-          cors: true
+      - http: { path: auth/register, method: post, cors: true }
 
   login:
     handler: handler.login
     events:
-      - http:
-          path: auth/login
-          method: post
-          cors: true
+      - http: { path: auth/login, method: post, cors: true }
 
   # Links CRUD (protected)
   createLink:
     handler: handler.createLink
     events:
-      - http:
-          path: links
-          method: post
-          cors: true
-          authorizer: authorize
+      - http: { path: links, method: post, cors: true, authorizer: authorize }
 
   getLinks:
     handler: handler.getLinks
     events:
-      - http:
-          path: links
-          method: get
-          cors: true
-          authorizer: authorize
+      - http: { path: links, method: get, cors: true, authorizer: authorize }
 
   getLink:
     handler: handler.getLink
     events:
-      - http:
-          path: links/{id}
-          method: get
-          cors: true
-          authorizer: authorize
+      - http: { path: "links/{id}", method: get, cors: true, authorizer: authorize }
 
   updateLink:
     handler: handler.updateLink
     events:
-      - http:
-          path: links/{id}
-          method: put
-          cors: true
-          authorizer: authorize
+      - http: { path: "links/{id}", method: put, cors: true, authorizer: authorize }
 
   deleteLink:
     handler: handler.deleteLink
     events:
-      - http:
-          path: links/{id}
-          method: delete
-          cors: true
-          authorizer: authorize
+      - http: { path: "links/{id}", method: delete, cors: true, authorizer: authorize }
 
   # Public redirect
   redirect:
     handler: handler.redirect
     events:
-      - http:
-          path: /{code}
-          method: get
+      - http: { path: "/{code}", method: get }
 
   # SQS-triggered analytics processor
   analytics:
@@ -216,5 +184,8 @@ resources:
         QueueName: ${self:service}-clicks-dlq-${sls:stage}
         MessageRetentionPeriod: 1209600  # 14 days
 
-plugins:
-  - serverless-offline
+package:
+  patterns:
+    - "!local/**"
+    - "!tests/**"
+    - "!.data/**"

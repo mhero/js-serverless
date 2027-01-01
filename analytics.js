@@ -3,23 +3,21 @@
 const clicks = require("./model/clicks");
 const links = require("./model/links");
 
-// Triggered by SQS — processes click events in batches
-module.exports.handler = async (event) => {
+// Triggered by SQS. Failed messages are reported back so SQS retries only those.
+module.exports.handler = async ({ Records }) => {
   const results = await Promise.allSettled(
-    event.Records.map(async (record) => {
-      const { code, ip, userAgent, referer } = JSON.parse(record.body);
-      await Promise.all([
-        clicks.record({ code, ip, userAgent, referer }),
-        links.incrementClicks(code),
-      ]);
-      console.log(`Recorded click for code: ${code}`);
+    Records.map(async (record) => {
+      const click = JSON.parse(record.body);
+      await Promise.all([clicks.record(click), links.incrementClicks(click.code)]);
     })
   );
 
-  // Log any failures but don't throw — failed messages go back to SQS for retry
+  const batchItemFailures = [];
   results.forEach((result, i) => {
     if (result.status === "rejected") {
       console.error(`Failed to process record ${i}:`, result.reason);
+      batchItemFailures.push({ itemIdentifier: Records[i].messageId });
     }
   });
+  return { batchItemFailures };
 };

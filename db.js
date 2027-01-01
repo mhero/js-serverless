@@ -1,35 +1,26 @@
 "use strict";
 
-require("dotenv").config();
-
-const { DynamoDBClient, ListTablesCommand } = require("@aws-sdk/client-dynamodb");
+const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient } = require("@aws-sdk/lib-dynamodb");
 
-const isOffline = process.env.IS_OFFLINE === "true";
-const isTest = process.env.NODE_ENV === "test";
-const useLocal = isOffline || isTest;
+// DYNAMODB_ENDPOINT is only set for local runs. In Lambda it is empty.
+const endpoint = process.env.DYNAMODB_ENDPOINT;
 
-const clientConfig = useLocal
-  ? {
-    region: "local",
-    endpoint: "http://localhost:8000",
-    credentials: { accessKeyId: "local", secretAccessKey: "local" },
-  }
-  : { region: process.env.AWS_REGION || "us-east-1" };
-
-const client = new DynamoDBClient(clientConfig);
-
-// Verify connection on startup
-/*
-if (useLocal) {
-  client.send(new ListTablesCommand({}))
-    .then((r) => console.log("✅ DynamoDB Local connected. Tables:", r.TableNames))
-    .catch((e) => console.error("❌ DynamoDB Local connection failed:", e.message));
-}
-*/
+const client = new DynamoDBClient(
+  endpoint
+    ? { endpoint, region: "local", credentials: { accessKeyId: "local", secretAccessKey: "local" } }
+    : {}
+);
 
 const docClient = DynamoDBDocumentClient.from(client, {
   marshallOptions: { removeUndefinedValues: true },
 });
 
-module.exports = { docClient };
+const TABLES = {
+  users: process.env.USERS_TABLE || "users",
+  links: process.env.LINKS_TABLE || "links",
+  clicks: process.env.CLICKS_TABLE || "clicks",
+  rollups: process.env.ROLLUPS_TABLE || "rollups",
+};
+
+module.exports = { client, docClient, TABLES };
